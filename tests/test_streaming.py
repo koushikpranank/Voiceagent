@@ -65,6 +65,14 @@ def connect(client, call_id):
     return client.websocket_connect(f"/v1/stream/{call_id}?token={stream_token(call_id)}")
 
 
+def stop_stream(ws):
+    ws.send_json({"event": "stop"})
+    with pytest.raises(WebSocketDisconnect) as disconnected:
+        while True:
+            ws.receive_text()
+    assert disconnected.value.code == 1000
+
+
 def test_rejects_bad_token(client):
     call_id = seed_call()
     with pytest.raises(WebSocketDisconnect):
@@ -140,7 +148,7 @@ def test_caller_barges_in_and_agent_is_cleared(client, monkeypatch):
                 seen_clear = True
                 break
         assert seen_clear, "agent playback should be cleared on barge-in"
-        ws.send_text(json.dumps({"event": "stop"}))
+        stop_stream(ws)
 
     with SessionLocal() as db:
         turns = db.query(CallTurn).filter_by(call_id=call_id).order_by(CallTurn.id).all()
@@ -154,7 +162,7 @@ def test_stop_without_speech_still_finalizes(client, monkeypatch):
     use_providers(monkeypatch, MockAsyncSTT([]), MockAsyncLLM([[]]))
     with connect(client, call_id) as ws:
         ws.send_text(json.dumps({"event": "start", "stream_sid": "S3"}))
-        ws.send_text(json.dumps({"event": "stop"}))
+        stop_stream(ws)
 
     with SessionLocal() as db:
         call = db.get(Call, call_id)
@@ -172,7 +180,8 @@ def test_stream_session_predefined_greeting(client, monkeypatch):
     use_providers(monkeypatch, MockAsyncSTT([]), MockAsyncLLM([[]]))
     with connect(client, call_id) as ws:
         ws.send_text(json.dumps({"event": "start", "stream_sid": "S4"}))
-        ws.send_text(json.dumps({"event": "stop"}))
+        assert ws.receive_json()["event"] == "playAudio"
+        stop_stream(ws)
 
     with SessionLocal() as db:
         turns = db.query(CallTurn).filter_by(call_id=call_id).order_by(CallTurn.id).all()

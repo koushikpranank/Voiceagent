@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
@@ -266,15 +267,20 @@ async def media_stream(websocket: WebSocket, call_id: int, token: str = ""):
             elif event.kind == "stop":
                 break
     except WebSocketDisconnect:
-        pass
+        return
     except RuntimeError as error:
         print(f"[WS] call {call_id} stream stopped: {error}")
+        return
     finally:
         _call_modes.pop(call_id, None)
         if session is not None:
             await session.cancel()
         _persist(call_id, session)
         _call_lead_ids.pop(call_id, None)
+
+    # A normal stop closes the stream only after the call has been saved.
+    with suppress(RuntimeError, WebSocketDisconnect):
+        await websocket.close()
 
 
 async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> StreamSession | RealtimeSession | RecordedAudioSession:

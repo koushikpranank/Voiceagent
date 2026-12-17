@@ -24,12 +24,15 @@ def test_every_editor_setting_is_saved_and_returned(client):
     saved = {
         "name": "Priya", "language": "hi", "script": "Sell plots.", "voice_tier": "premium",
         "voice_gender": "male", "speaking_style": "energetic", "temperature": 0.4, "speech_rate": 1.25,
-        "greeting": "नमस्ते", "max_concurrency": 25, "max_attempts": 5,
+        "greeting": "नमस्ते", "max_concurrency": 3, "max_attempts": 5,
         "window_start": "10:30", "window_end": "18:00", "paused": True,
     }
     assert client.patch(f"/dashboard/api/employees/{eid}", json=saved).json() == {"ok": True}
     got = employee(client, eid)
     assert {k: got[k] for k in saved} == saved
+
+    assert client.patch(f"/dashboard/api/employees/{eid}", json={"max_concurrency": 25}).json() == {"ok": True}
+    assert employee(client, eid)["max_concurrency"] == 5
 
 
 def test_invalid_calling_window_is_rejected_and_nothing_changes(client):

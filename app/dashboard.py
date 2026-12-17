@@ -169,6 +169,7 @@ def call_recording(request: Request, call_id: int, token: str = ""):
 
     from app.report import report_token
 
+    tenant_id = None if token else _require_tid(request)
     with SessionLocal() as db:
         call = db.get(Call, call_id)
         if call is None:
@@ -176,7 +177,7 @@ def call_recording(request: Request, call_id: int, token: str = ""):
         if token:
             if not hmac.compare_digest(token, report_token(call.employee_id)):
                 raise HTTPException(status_code=403, detail="This recording link is not valid")
-        elif call.tenant_id != _require_tid(request):
+        elif call.tenant_id != tenant_id:
             raise HTTPException(status_code=404, detail="No recording for this call")
         path = recording_path(call.recording_file)
     if path is None:
