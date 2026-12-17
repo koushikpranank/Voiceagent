@@ -906,6 +906,10 @@ async function renderAllCampaigns() {
               <td>
                 <div class="font-semibold">${esc(c.name)}</div>
                 <div class="text-[11px] text-on-surface-variant">${esc(c.code||'')} · ${esc(c.agent||'')}</div>
+                ${c.config?.bharat_greeting_id ? `
+                  <div class="text-[11px] text-on-surface-variant mt-1">Bharat Voice AI · Prerecorded</div>
+                  <audio class="mt-1 h-8 w-48 max-w-full" controls preload="none" aria-label="Saved Bharat greeting" src="/dashboard/api/bharat-greetings/${Number(c.config.bharat_greeting_id)}/audio"></audio>
+                ` : ''}
               </td>
               <td><span class="badge ${campaignColor(c.status)}">${c.status}</span></td>
               <td>${c.contacts||0}</td>
@@ -948,19 +952,25 @@ async function resumeCampaign(id) {
 // CREATE CAMPAIGN WIZARD (Screen 2)
 // ═══════════════════════════════════════════════════════════
 let _wizard = {step:1,data:{name:'',objective:'Appointment Booking',language:'te',region:'',greeting:'',objections:[{trigger:'',response:''}],concurrency:40,window_start:'09:30',window_end:'18:30',max_retries:3,retry_interval_hours:2,contact_list_id:null,employee_id:null,apply_to_leads:true}};
+let _wizardLists = [];
+let _wizardAgents = [];
 
 async function renderCreateCampaign() {
   const lists = await api('/api/contact-lists');
   const agents = await api('/api/employees');
-  _renderWizard(lists, agents);
+  _wizardLists = Array.isArray(lists) ? lists : [];
+  _wizardAgents = Array.isArray(agents) ? agents : [];
+  _renderWizard();
 }
 
-function _renderWizard(lists=[], agents=[]) {
+function _renderWizard() {
+  const lists = _wizardLists;
+  const agents = _wizardAgents;
   const steps = ['Campaign Info','Contacts','Voice Agent','Script & Logic','Schedule','Review'];
   const s = _wizard.step; const d = _wizard.data;
 
   const stepBar = steps.map((name,i) => `
-    <div class="wizard-step ${i+1<s?'done':i+1===s?'active':''}" onclick="_wizardGoStep(${i+1},${JSON.stringify(lists)},${JSON.stringify(agents)})">
+    <div class="wizard-step ${i+1<s?'done':i+1===s?'active':''}" onclick="_wizardGoStep(${i+1})">
       <div class="step-num">${i+1<s?'<span class="material-symbols-outlined" style="font-size:12px">check</span>':i+1}</div>
       <span class="hidden sm:block">${name}</span>
     </div>
@@ -1008,7 +1018,7 @@ function _renderWizard(lists=[], agents=[]) {
           ${lists.length===0 ? '<p class="text-on-surface-variant text-sm col-span-2">No contact lists yet. Upload one below.</p>' :
             lists.map(l => `
               <div class="p-3 rounded-xl border-2 cursor-pointer transition-all ${d.contact_list_id===l.id?'border-primary bg-primary-container/30':'border-surface-container-high hover:border-primary/50'}"
-                onclick="_wSelectList(${l.id},'${esc(l.name)}')">
+                onclick="_wSelectList(${l.id})">
                 <div class="font-semibold text-[13px]">${esc(l.name)}</div>
                 <div class="text-[11px] text-on-surface-variant mt-1">${l.contact_count||0} contacts</div>
               </div>
@@ -1036,7 +1046,7 @@ function _renderWizard(lists=[], agents=[]) {
         ${agents.length===0 ? '<p class="text-on-surface-variant col-span-2">No agents yet. <a href="#agent-studio" class="text-primary font-semibold">Create one in Agent Studio →</a></p>' :
           agents.map(a => `
             <div class="p-4 rounded-xl border-2 cursor-pointer transition-all ${d.employee_id===a.id?'border-primary bg-primary-container/30':'border-surface-container-high hover:border-primary/50'}"
-              onclick="_wSelectAgent(${a.id},'${esc(a.name)}')">
+              onclick="_wSelectAgent(${a.id})">
               <div class="flex items-center gap-3 mb-2">
                 <div class="w-10 h-10 rounded-full bg-primary-container flex items-center justify-center font-bold text-primary">${(a.name||'S')[0]}</div>
                 <div>
@@ -1057,10 +1067,33 @@ function _renderWizard(lists=[], agents=[]) {
     <div class="space-y-5">
       <h2 class="text-lg font-bold">Script & Logic</h2>
       <div>
-        <label class="text-[12px] font-semibold text-on-surface-variant mb-1.5 block">Opening Greeting</label>
-        <textarea class="textarea h-20" id="wGreeting" placeholder="e.g. నమస్కారం {{name}} గారు! నేను సుమ — రాజు గారి campaign team నుండి మాట్లాడుతున్నాను...">${esc(d.greeting)}</textarea>
-        <p class="text-[11px] text-on-surface-variant mt-1">Use {{name}}, {{phone}} as variables</p>
+        <label for="wGreeting" class="text-[12px] font-semibold text-on-surface-variant mb-1.5 block">Opening Greeting</label>
+        <textarea class="textarea h-20" id="wGreeting" oninput="_wClearBharatPreview()" placeholder="నమస్కారం! మీ కోసం ఒక చిన్న సమాచారం.">${esc(d.greeting)}</textarea>
+        <p class="text-[11px] text-on-surface-variant mt-1">${d.bharatEnabled ? 'Use one Telugu greeting for all contacts. Tell callers to press 1 for yes or 2 for no.' : 'Use {{name}}, {{phone}} as variables'}</p>
       </div>
+      ${d.language==='te' ? `
+        <div class="border border-surface-container-high rounded-xl p-4 space-y-3">
+          <label for="wGreetingSource" class="block text-[12px] font-semibold">Greeting source</label>
+          <select class="select" id="wGreetingSource" onchange="_wSetGreetingSource(this.value)">
+            <option value="agent" ${!d.bharatEnabled?'selected':''}>Use agent settings</option>
+            <option value="bharat" ${d.bharatEnabled?'selected':''}>Bharat Voice AI · Prerecorded Telugu</option>
+          </select>
+          ${d.bharatEnabled ? `
+            <div class="flex flex-col sm:flex-row sm:items-end gap-3">
+              <div class="flex-1">
+                <label for="wBharatVoice" class="block text-[12px] font-semibold mb-1">Telugu voice</label>
+                <select id="wBharatVoice" class="select" onchange="_wChangeBharatVoice(this.value)">
+                  <option value="padmavathi" ${d.bharatVoice!=='venkatesh'?'selected':''}>Padmavathi · Female</option>
+                  <option value="venkatesh" ${d.bharatVoice==='venkatesh'?'selected':''}>Venkatesh · Male</option>
+                </select>
+              </div>
+              <button type="button" id="wBharatGenerate" class="btn-secondary" onclick="_wGenerateBharatGreeting()">Generate preview</button>
+            </div>
+            <div id="wBharatStatus" class="text-[12px] text-on-surface-variant" role="status" aria-live="polite">${d.bharatClip ? 'Preview ready. This audio will be saved with the campaign.' : ''}</div>
+            <audio id="wBharatPreview" class="w-full" aria-label="Bharat Telugu greeting preview" controls preload="none" ${d.bharatClip ? `src="/dashboard/api/bharat-greetings/${Number(d.bharatClip)}/audio"` : 'hidden'}></audio>
+          ` : ''}
+        </div>
+      ` : ''}
       <div>
         <label class="text-[12px] font-semibold text-on-surface-variant mb-2 block">Objection Handling</label>
         <div id="wObjList" class="space-y-2">
@@ -1119,6 +1152,7 @@ function _renderWizard(lists=[], agents=[]) {
           ['Region', d.region||'—'],
           ['Contact List ID', d.contact_list_id||'(none selected)'],
           ['Agent ID', d.employee_id||'(none selected)'],
+          ...(d.bharatEnabled ? [['Greeting source', `Bharat Voice AI · ${d.bharatVoice==='venkatesh'?'Venkatesh':'Padmavathi'}`]] : []),
           ['Calling Window', `${d.window_start||'09:30'} – ${d.window_end||'18:30'}`],
           ['Concurrency', d.concurrency||40],
           ['Max Retries', d.max_retries||3],
@@ -1131,7 +1165,7 @@ function _renderWizard(lists=[], agents=[]) {
       </div>
       <div class="flex gap-2">
         <label class="flex items-center gap-2 cursor-pointer text-[13px]">
-          <input type="checkbox" id="wSaveDraft" class="rounded"/> Save as Draft
+          <input type="checkbox" id="wSaveDraft" class="rounded" onchange="$('wSubmitLabel').textContent = this.checked ? 'Save Draft' : 'Launch Campaign'"/> Save as Draft
         </label>
       </div>
       <div id="wReviewError" class="text-error text-[12px] font-medium hidden"></div>
@@ -1160,28 +1194,29 @@ function _renderWizard(lists=[], agents=[]) {
 
       <!-- Navigation -->
       <div class="flex justify-between">
-        ${s>1 ? `<button onclick="_wizardPrev(${JSON.stringify(lists)},${JSON.stringify(agents)})" class="btn-ghost">← Back</button>` : '<div></div>'}
+        ${s>1 ? `<button onclick="_wizardPrev()" class="btn-ghost">← Back</button>` : '<div></div>'}
         ${s<6
-          ? `<button onclick="_wizardNext(${JSON.stringify(lists)},${JSON.stringify(agents)})" class="btn-primary">Continue →</button>`
-          : `<button onclick="_wizardSubmit()" class="btn-primary"><span class="material-symbols-outlined icon-sm">rocket_launch</span> Launch Campaign</button>`
+          ? `<button onclick="_wizardNext()" class="btn-primary">Continue →</button>`
+          : `<button id="wSubmitButton" onclick="_wizardSubmit()" class="btn-primary"><span class="material-symbols-outlined icon-sm">rocket_launch</span> <span id="wSubmitLabel">Launch Campaign</span></button>`
         }
       </div>
     </div>
   `;
 }
 
-function _wizardGoStep(step, lists, agents) {
+function _wizardGoStep(step) {
   if(step > _wizard.step) return; // can only go back
   _wCollect();
   _wizard.step = step;
-  _renderWizard(lists, agents);
+  _renderWizard();
 }
-function _wizardPrev(lists, agents) { _wCollect(); _wizard.step = Math.max(1, _wizard.step-1); _renderWizard(lists, agents); }
-function _wizardNext(lists, agents) {
+function _wizardPrev() { _wCollect(); _wizard.step = Math.max(1, _wizard.step-1); _renderWizard(); }
+function _wizardNext() {
   _wCollect();
   if(_wizard.step===1 && !_wizard.data.name.trim()) { toast('Campaign name is required', false); return; }
+  if(_wizard.step===4 && !_wBharatReady()) return;
   _wizard.step = Math.min(6, _wizard.step+1);
-  _renderWizard(lists, agents);
+  _renderWizard();
 }
 
 function _wCollect() {
@@ -1191,8 +1226,12 @@ function _wCollect() {
     d.objective = $('wObjective')?.value||d.objective;
     d.language = $('wLang')?.value||d.language;
     d.region = $('wRegion')?.value||d.region;
+    if(d.language !== 'te') {
+      d.bharatEnabled = false;
+      d.bharatClip = null;
+    }
   } else if(s===4) {
-    d.greeting = $('wGreeting')?.value||d.greeting;
+    d.greeting = $('wGreeting')?.value ?? d.greeting;
     const triggers = document.querySelectorAll('.wObjTrigger');
     const resps = document.querySelectorAll('.wObjResp');
     d.objections = Array.from(triggers).map((t,i) => ({trigger:t.value, response:resps[i]?.value||''}));
@@ -1205,8 +1244,66 @@ function _wCollect() {
   }
 }
 
-function _wSelectList(id, name) { _wizard.data.contact_list_id = id; renderCreateCampaign(); }
-function _wSelectAgent(id, name) { _wizard.data.employee_id = id; renderCreateCampaign(); }
+function _wSelectList(id) { _wizard.data.contact_list_id = id; _renderWizard(); }
+function _wSelectAgent(id) { _wizard.data.employee_id = id; _renderWizard(); }
+
+function _wSetGreetingSource(source) {
+  _wCollect();
+  _wizard.data.bharatEnabled = source === 'bharat';
+  _renderWizard();
+}
+
+function _wChangeBharatVoice(voice) {
+  _wizard.data.bharatVoice = voice;
+  _wClearBharatPreview();
+}
+
+function _wClearBharatPreview() {
+  _wizard.data.bharatClip = null;
+  const audio = $('wBharatPreview');
+  if(audio) {
+    audio.hidden = true;
+    audio.removeAttribute('src');
+    audio.load();
+    $('wBharatStatus').textContent = '';
+  }
+}
+
+async function _wGenerateBharatGreeting() {
+  _wCollect();
+  const data = _wizard.data;
+  const text = data.greeting.trim();
+  const voice = $('wBharatVoice').value;
+  const status = $('wBharatStatus');
+  const button = $('wBharatGenerate');
+  if(!text || text.length > 600) {
+    status.textContent = 'Enter a Telugu greeting of 1–600 characters.';
+    return;
+  }
+  _wClearBharatPreview();
+  button.disabled = true;
+  status.textContent = 'Generating Telugu audio…';
+  const result = await api('/api/bharat-greetings', {method:'POST', body:JSON.stringify({text, voice})});
+  button.disabled = false;
+  if(!status.isConnected || $('wGreeting').value.trim() !== text || $('wBharatVoice').value !== voice) return;
+  if(!result.id) {
+    status.textContent = typeof result.detail === 'string' ? result.detail : (result.error || 'Could not generate the greeting.');
+    return;
+  }
+  data.bharatClip = result.id;
+  const audio = $('wBharatPreview');
+  audio.src = `/dashboard/api/bharat-greetings/${Number(result.id)}/audio`;
+  audio.hidden = false;
+  status.textContent = `Preview ready · ${Math.round(result.duration_seconds)}s. This audio will be saved with the campaign.`;
+}
+
+function _wBharatReady() {
+  const d = _wizard.data;
+  if(!d.bharatEnabled) return true;
+  if(!d.employee_id) { toast('Select a voice agent for this prerecorded campaign', false); return false; }
+  if(!d.bharatClip) { toast('Generate a Bharat greeting before continuing', false); return false; }
+  return true;
+}
 
 function wAddObjection() {
   _wCollect();
@@ -1231,10 +1328,14 @@ async function _wizardSubmit() {
   _wCollect();
   const d = _wizard.data;
   if(!d.name.trim()) { toast('Campaign name required', false); return; }
+  if(!_wBharatReady()) return;
   const isDraft = $('wSaveDraft')?.checked;
-  const payload = {...d, status: isDraft ? 'draft' : 'draft', apply_to_leads: true};
+  const {bharatEnabled, bharatClip, bharatVoice, ...campaign} = d;
+  const payload = {...campaign, status:'draft', apply_to_leads:true, bharat_greeting_id: bharatEnabled ? bharatClip : null};
+  const submit = $('wSubmitButton');
+  submit.disabled = true;
   const r = await api('/api/campaigns', {method:'POST', body:JSON.stringify(payload)});
-  if(r.error) { toast('Error: '+r.error, false); return; }
+  if(!r.id) { submit.disabled = false; toast(r.error || 'Could not save the campaign', false); return; }
   if(!isDraft) {
     const launch = await api(`/api/campaigns/${r.id}/launch`, {method:'POST'});
     toast(launch.warning ? `Campaign launched, but ${launch.warning}` : 'Campaign launched! 🚀', !launch.warning);

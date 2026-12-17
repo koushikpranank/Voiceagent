@@ -218,7 +218,7 @@ def test_failed_gemini_call_is_retried_on_openai_realtime(env):
         return openai if engine == "openai" else DeadGemini()
 
     env.setattr(ws, "_start_realtime", start)
-    env.setattr(ws, "_load_context", lambda call_id: SimpleNamespace(lead_id=1, agent_mode="ai_agent"))
+    env.setattr(ws, "_load_context", lambda call_id: SimpleNamespace(lead_id=1, agent_mode="ai_agent", bharat_greeting=None))
 
     session = asyncio.run(ws._open_session(999, "sid", SimpleNamespace()))
     assert session is openai and openai.attached

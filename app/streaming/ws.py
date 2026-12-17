@@ -13,7 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.config import get_settings
 from app.db import SessionLocal
-from app.models import AIEmployee, Call, CallStatus, CallTurn, Lead, LeadStatus
+from app.models import AIEmployee, BharatGreeting, Call, CallStatus, CallTurn, Lead, LeadStatus
 from app.services.call_engine import CallResult, finalize_call
 from app.streaming.call_recorder import save_recording
 from app.streaming import factory
@@ -58,6 +58,7 @@ class CallContext:
     agent_mode: str = "ai_agent"
     lead_id: int | None = None
     memory_context: str = ""
+    bharat_greeting: BharatGreeting | None = None
 
 
 def _load_context(call_id: int) -> CallContext | None:
@@ -72,6 +73,11 @@ def _load_context(call_id: int) -> CallContext | None:
         all_extras = row.value if row else {}
         extras = all_extras.get(str(employee.id), {}) if isinstance(all_extras, dict) else {}
         fields = call.captured_fields or {}
+        clip = None
+        if (clip_id := fields.get("bharat_greeting_id")) is not None:
+            clip = db.get(BharatGreeting, clip_id)
+            if clip is None or clip.tenant_id != call.tenant_id:
+                raise RuntimeError("Saved campaign audio is unavailable")
         lead = db.get(Lead, call.lead_id) if call.lead_id else None
         org = db.get(AppSetting, f"t{employee.tenant_id}:org")
         org_settings = org.value if org and isinstance(org.value, dict) else {}
@@ -88,6 +94,7 @@ def _load_context(call_id: int) -> CallContext | None:
             agent_mode=str(extras.get("agent_mode") or "ai_agent"),
             lead_id=lead_id,
             memory_context=memory_to_prompt(mem),
+            bharat_greeting=clip,
         )
 
 
@@ -188,6 +195,13 @@ def _stream_session(ctx: CallContext, stream_sid: str, send, end, providers=None
     )
 
 
+def _bharat_audio(clip: BharatGreeting) -> dict:
+    return {
+        "pcm": clip.pcm, "filename": f"bharat-{clip.voice}.wav", "language": "te",
+        "greeting_text": clip.text, "keypad_only": True,
+    }
+
+
 def prepare_call(call_id: int) -> None:
     """The phone is ringing or was just answered: get the agent ready to speak before the audio stream connects."""
     if call_id in _prepared:
@@ -197,6 +211,8 @@ def prepare_call(call_id: int) -> None:
         ctx = await asyncio.to_thread(_load_context, call_id)
         if ctx is not None:
             _call_lead_ids[call_id] = ctx.lead_id
+            if ctx.bharat_greeting is not None:
+                return {"type": "recorded", **_bharat_audio(ctx.bharat_greeting)}
         if ctx is not None and ctx.agent_mode == "recorded_audio":
             audio = ctx.extras.get("audio_greeting")
             if audio and audio.get("data"):
@@ -305,6 +321,8 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
             pcm=result["pcm"],
             filename=result["filename"],
             language=result.get("language", "te"),
+            greeting_text=result.get("greeting_text", ""),
+            keypad_only=result.get("keypad_only", False),
             stream_sid=stream_sid,
             send=send,
             on_end=end,
@@ -326,6 +344,12 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         ctx = _load_context(call_id)
         if ctx is not None:
             _call_lead_ids[call_id] = ctx.lead_id
+            if ctx.bharat_greeting is not None:
+                session = RecordedAudioSession(stream_sid=stream_sid, send=send, on_end=end,
+                                               **_bharat_audio(ctx.bharat_greeting))
+                holder["session"] = session
+                await session.start()
+                return session
         if ctx is not None and ctx.agent_mode == "recorded_audio":
             audio = ctx.extras.get("audio_greeting")
             if audio and audio.get("data"):

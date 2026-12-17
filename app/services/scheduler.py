@@ -79,12 +79,14 @@ def dispatch_due(
         # Create the call row first so its id can travel with the dial request.
         call_mode = "ai_agent"
         call_greeting = ""
+        bharat_greeting_id = None
         if lead.campaign_id:
             camp = session.get(Campaign, lead.campaign_id)
             if camp:
                 call_greeting = camp.greeting or ""
                 if camp.config and isinstance(camp.config, dict):
                     call_mode = camp.config.get("mode", "ai_agent")
+                    bharat_greeting_id = camp.config.get("bharat_greeting_id")
 
         call = Call(
             tenant_id=tenant.id,
@@ -100,6 +102,8 @@ def dispatch_due(
                 "greeting": call_greeting,
             },
         )
+        if bharat_greeting_id is not None:
+            call.captured_fields["bharat_greeting_id"] = bharat_greeting_id
         session.add(call)
         session.flush()
         set_call_mode(call.id, call_mode)

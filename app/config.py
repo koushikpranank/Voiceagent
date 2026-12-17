@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:8000"
     caller_id: str = ""
     stream_secret: str = "dev-stream-secret-change-me"
+    bharat_url: str = ""
+    bharat_api_key: str = ""
 
 
 @lru_cache

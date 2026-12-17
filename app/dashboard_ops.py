@@ -6,12 +6,14 @@ import os
 import secrets
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import base64
 import io
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from sqlalchemy import extract, func, text
 
 from app.db import SessionLocal
@@ -22,6 +24,7 @@ from app.models import (
     Appointment,
     AppointmentStatus,
     AppSetting,
+    BharatGreeting,
     Call,
     CallStatus,
     CallTurn,
@@ -331,20 +334,71 @@ def list_campaigns(request: Request):
         return [_serialize_campaign(db, c, tid) for c in rows]
 
 
+class BharatGreetingRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=600)
+    voice: Literal["padmavathi", "venkatesh"]
+
+
+@ops.post("/api/bharat-greetings", status_code=201)
+async def generate_bharat_greeting(request: Request, body: BharatGreetingRequest):
+    from app.providers.bharat import synthesize_greeting
+
+    tid = _require_tid(request)
+    greeting = body.text.strip()
+    if not greeting or "{{" in greeting or "}}" in greeting:
+        raise HTTPException(422, "Enter one greeting for all contacts, without placeholders.")
+    pcm = await synthesize_greeting(greeting, body.voice)
+    with SessionLocal() as db:
+        clip = BharatGreeting(tenant_id=tid, text=greeting, voice=body.voice, pcm=pcm)
+        db.add(clip)
+        db.commit()
+        return {"id": clip.id, "voice": clip.voice, "duration_seconds": len(pcm) / 16000}
+
+
+@ops.get("/api/bharat-greetings/{greeting_id}/audio")
+def preview_bharat_greeting(request: Request, greeting_id: int):
+    from app.streaming.yes_no import wav_bytes
+
+    tid = _require_tid(request)
+    with SessionLocal() as db:
+        clip = db.get(BharatGreeting, greeting_id)
+        if clip is None or clip.tenant_id != tid:
+            raise HTTPException(404, "Greeting not found.")
+        return Response(wav_bytes(clip.pcm), media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+
+
 @ops.post("/api/campaigns")
 def create_campaign(request: Request, payload: dict):
     tid = _require_tid(request)
     with SessionLocal() as db:
         emp = db.get(AIEmployee, payload.get("employee_id")) if payload.get("employee_id") else _first_emp(db, tid)
+        language = str(payload.get("language") or "te")
+        greeting = str(payload.get("greeting") or "")
+        config = payload.get("config") or {}
+        if not isinstance(config, dict):
+            return {"error": "Campaign configuration must be an object."}
+        config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
+        clip_id = payload.get("bharat_greeting_id")
+        if clip_id is not None:
+            if type(clip_id) is not int or language != "te":
+                return {"error": "Choose a generated Bharat greeting for a Telugu campaign."}
+            clip = db.get(BharatGreeting, clip_id)
+            if clip is None or clip.tenant_id != tid or clip.text != greeting.strip():
+                return {"error": "Generate and preview the current greeting before saving."}
+            if emp is None or emp.tenant_id != tid:
+                return {"error": "Select a voice agent for this campaign."}
+            config["bharat_greeting_id"] = clip.id
+            config["mode"] = "recorded_audio"
+            greeting = clip.text
         c = Campaign(
             tenant_id=tid,
             employee_id=emp.id if emp else None,
             contact_list_id=payload.get("contact_list_id"),
             name=str(payload.get("name") or "Untitled campaign").strip(),
             objective=str(payload.get("objective") or "Appointment Booking"),
-            language=str(payload.get("language") or "te"),
+            language=language,
             region=str(payload.get("region") or ""),
-            greeting=str(payload.get("greeting") or ""),
+            greeting=greeting,
             objections=payload.get("objections") or [],
             concurrency=min(5, max(1, int(payload.get("concurrency") or 5))),
             window_start=str(payload.get("window_start") or "09:30"),
@@ -352,7 +406,7 @@ def create_campaign(request: Request, payload: dict):
             max_retries=int(payload.get("max_retries") or 3),
             retry_interval_hours=int(payload.get("retry_interval_hours") or 2),
             status=CampaignStatus(payload.get("status") or "draft"),
-            config=payload.get("config") or {},
+            config=config,
         )
         db.add(c)
         db.flush()
@@ -405,10 +459,27 @@ def patch_campaign(request: Request, campaign_id: int, payload: dict):
         c = db.query(Campaign).filter(Campaign.id == campaign_id, Campaign.tenant_id == tid).first()
         if not c:
             return {"error": "Campaign not found"}
+        current_config = c.config if isinstance(c.config, dict) else {}
+        clip_id = current_config.get("bharat_greeting_id")
+        if clip_id is not None:
+            if payload.get("language", c.language) != "te" or str(payload.get("greeting", c.greeting)).strip() != c.greeting:
+                return {"error": "The greeting and language are fixed to the saved Bharat audio."}
+            if "employee_id" in payload:
+                emp = db.get(AIEmployee, payload["employee_id"]) if payload["employee_id"] else None
+                if emp is None or emp.tenant_id != tid:
+                    return {"error": "Select a voice agent for this campaign."}
+        if "config" in payload:
+            config = payload["config"] or {}
+            if not isinstance(config, dict):
+                return {"error": "Campaign configuration must be an object."}
+            config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
+            if clip_id is not None:
+                config.update(bharat_greeting_id=clip_id, mode="recorded_audio")
+            c.config = config
         for field in (
             "name", "objective", "language", "region", "greeting", "objections",
             "concurrency", "window_start", "window_end", "max_retries",
-            "retry_interval_hours", "contact_list_id", "employee_id", "config",
+            "retry_interval_hours", "contact_list_id", "employee_id",
         ):
             if field in payload:
                 value = payload[field]
@@ -471,13 +542,15 @@ def launch_campaign(request: Request, campaign_id: int):
             return {"error": "Campaign not found"}
         c.status = CampaignStatus.RUNNING
         c.launched_at = _now()
+        bharat_campaign = isinstance(c.config, dict) and bool(c.config.get("bharat_greeting_id"))
         emp = db.get(AIEmployee, c.employee_id) if c.employee_id else _first_emp(db, tid)
         if emp:
             emp.paused = False
             emp.max_concurrency = min(5, max(1, c.concurrency))
-            if c.greeting:
-                emp.script = c.greeting + "\n\n" + (emp.script or "")
-            emp.language = c.language or emp.language
+            if not bharat_campaign:
+                if c.greeting:
+                    emp.script = c.greeting + "\n\n" + (emp.script or "")
+                emp.language = c.language or emp.language
             # The owner wants campaigns to call at any hour, like Excel campaigns already do.
             emp.window_start, emp.window_end = FULL_DAY
         # A launch (or relaunch) starts the campaign afresh so EVERY contact can be
@@ -489,13 +562,13 @@ def launch_campaign(request: Request, campaign_id: int):
         lead_match = (Lead.campaign_id == c.id) | (Lead.source == f"campaign:{c.id}")
         if c.contact_list_id:
             lead_match = lead_match | (Lead.source == f"list:{c.contact_list_id}")
+        updates = {"status": LeadStatus.NEW, "campaign_id": c.id, "next_attempt_at": _now(),
+                   "attempts": 0, "last_called_at": None}
+        if bharat_campaign and emp:
+            updates["employee_id"] = emp.id
         requeued = db.query(Lead).filter(
             Lead.tenant_id == tid, lead_match, Lead.status != LeadStatus.DNC
-        ).update(
-            {"status": LeadStatus.NEW, "campaign_id": c.id, "next_attempt_at": _now(),
-             "attempts": 0, "last_called_at": None},
-            synchronize_session=False,
-        )
+        ).update(updates, synchronize_session=False)
         queued = requeued or db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
         warning = explain_wait("no_contacts") if not queued else dial_blocker(db, emp, datetime.now(timezone.utc))
         _log(db, tid, "campaign.launched", c.name)

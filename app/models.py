@@ -1,7 +1,7 @@
 from datetime import datetime, time
 from enum import StrEnum
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, Time
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, Time
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -208,6 +208,16 @@ class Campaign(Base):
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     launched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class BharatGreeting(Base):
+    __tablename__ = "bharat_greetings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    voice: Mapped[str] = mapped_column(String(24))
+    pcm: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class Appointment(Base):

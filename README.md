@@ -35,6 +35,12 @@ Set `EXOTEL_ACCOUNT_SID`, `EXOTEL_API_KEY`, `EXOTEL_API_TOKEN`, `VA_CALLER_ID`, 
 
 Calls are capped at four simultaneous calls per tenant across all campaigns and employees.
 
+## Prerecorded Telugu campaigns with Bharat Voice AI
+
+Run the Bharat Voice AI API with the Padmavathi and Venkatesh stock voices on a separate local port, such as `8100`. Set `VA_BHARAT_URL=http://127.0.0.1:8100` and `VA_BHARAT_API_KEY` to a Bharat operator credential in Voiceagent's ignored `.env`, then restart Voiceagent. The browser uses the SUMA session and the server keeps the Bharat credential private.
+
+In **Create Campaign**, select Telugu, a contact list, and an agent with a caller number. In **Script & Logic**, choose **Bharat Voice AI · Prerecorded Telugu**, enter a greeting with keypad instructions, and select a voice. Use **Generate preview** to listen, then save or launch the campaign. SUMA saves the exact preview audio with the campaign and reuses it on each call. Keypad 1 records `said_yes` and keypad 2 records `said_no` in Call History. A live voice provider is unnecessary for this mode. To enable local call recording playback, set `VA_RECORDINGS_DIR=recordings` before startup.
+
 ## Compliance note
 
 Before placing real calls in India you need DLT registration, DND/NDNC screening against the official registry, recorded consent for each list, and legal review. The code enforces the checks it can; the rest is a process requirement.

@@ -61,10 +61,14 @@ class RecordedAudioSession:
         answer_wait: float = ANSWER_WAIT_SECONDS,
         language: str = "te",
         thanks: Callable[[str], bytes] | None = None,
+        greeting_text: str = "",
+        keypad_only: bool = False,
     ):
         self._pcm = pcm
         self._audio_b64 = audio_b64
         self._content_type = content_type
+        self._greeting_text = greeting_text
+        self._keypad_only = keypad_only
         self._filename = filename
         self.stream_sid = stream_sid
         self._send = send
@@ -74,7 +78,7 @@ class RecordedAudioSession:
         # The thank-you for an answer: "yes", "no" or "unclear" -> phone-ready PCM.
         self._thanks = thanks or (lambda answer: thanks_audio(language, answer))
 
-        self.turns: list[tuple[str, str]] = [("agent", f"(recorded audio: {filename})")]
+        self.turns: list[tuple[str, str]] = [] if greeting_text else [("agent", f"(recorded audio: {filename})")]
         self.actions: list[str] = []
         self.ended = False
         self.frames_received = 0
@@ -122,6 +126,8 @@ class RecordedAudioSession:
             if self.recorder:
                 self.recorder.agent(chunk, start=time.monotonic())
             await self._safe_send(media_message(self.stream_sid, chunk))
+            if i == 0 and self._greeting_text:
+                self.turns.append(("agent", self._greeting_text))
             if await self._pressed_within(len(chunk) / (8000 * 2)):
                 await self._safe_send(clear_message(self.stream_sid))  # they answered: stop the message
                 if self.recorder:
@@ -160,6 +166,9 @@ class RecordedAudioSession:
 
     async def _listen(self) -> None:
         """After the message: wait for a keypress or a spoken reply."""
+        if self._keypad_only:
+            await self._pressed_within(self._answer_wait)
+            return
         self._listener = AnswerListener()
         deadline = time.monotonic() + self._answer_wait
         while not self._answer and not self._reply_heard.is_set():
