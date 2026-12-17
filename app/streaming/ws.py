@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import os
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
@@ -19,14 +20,16 @@ from app.streaming.call_recorder import save_recording
 from app.streaming import factory
 from app.streaming.audio import FRAME_MS
 from app.streaming.gemini_live_session import GEMINI_MODEL, GeminiLiveSession
+from app.streaming.handoff import BharatHandoffSession
 from app.streaming.memory import load_memory, memory_to_prompt, update_memory
 from app.streaming.protocol import parse_event
 from app.streaming.realtime_session import MODEL, MODEL_BY_TIER, RealtimeSession, call_details, persona
-from app.streaming.recorded import RecordedAudioSession, _to_pcm_8k
+from app.streaming.recorded import BHARAT_HANDOFF_MODE, RecordedAudioSession, _to_pcm_8k
 from app.streaming.session import StreamSession, pop_sentences
 from datetime import datetime
 
 router = APIRouter()
+VoiceSession = StreamSession | RealtimeSession | RecordedAudioSession | BharatHandoffSession
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
 
@@ -128,7 +131,12 @@ def _persona_settings(ctx: CallContext) -> dict:
 
 
 def _start_realtime(ctx: CallContext | None, engine: str | None = None) -> RealtimeSession | None:
-    if ctx is None or not factory.use_realtime(ctx.employee.voice_tier.value, ctx.mode):
+    if ctx is None:
+        return None
+    tier = ctx.employee.voice_tier.value
+    if ctx.mode == BHARAT_HANDOFF_MODE and tier == "voice_clone":
+        tier = "standard"  # the live leg uses the configured realtime provider's voice
+    if not factory.use_realtime(tier, ctx.mode):
         return None
     call = {
         "script": ctx.employee.script,
@@ -142,13 +150,40 @@ def _start_realtime(ctx: CallContext | None, engine: str | None = None) -> Realt
         "memory_context": ctx.memory_context,
         **_persona_settings(ctx),
     }
+    if ctx.mode == BHARAT_HANDOFF_MODE and ctx.bharat_greeting is not None:
+        call.update(language="te", greeting="", prerecorded_greeting=ctx.bharat_greeting.text)
     if (engine or factory.voice_engine()) == "gemini":
         session = GeminiLiveSession(api_key=os.getenv("GEMINI_API_KEY", ""), model=GEMINI_MODEL, **call)
     else:
-        model = MODEL_BY_TIER.get(ctx.employee.voice_tier.value, MODEL)
+        model = MODEL_BY_TIER.get(tier, MODEL)
         session = RealtimeSession(api_key=os.environ["OPENAI_API_KEY"], model=model, **call)
     session.connect()
     return session
+
+
+async def _wait_for_realtime(session: RealtimeSession) -> bool:
+    ready = False
+    try:
+        ready = await session.wait_ready(timeout=4.0)
+        return ready
+    finally:
+        if not ready:
+            await session.cancel()
+
+
+async def _select_ready_realtime(
+    initial: RealtimeSession | None, fallback: Callable[[], RealtimeSession | None],
+) -> RealtimeSession | None:
+    if initial is None:
+        return None
+    if await _wait_for_realtime(initial):
+        return initial
+    if isinstance(initial, GeminiLiveSession) and os.getenv("OPENAI_API_KEY"):
+        print("[WS] Gemini unavailable; retrying the call on OpenAI Realtime")
+        alternate = fallback()
+        if alternate is not None and await _wait_for_realtime(alternate):
+            return alternate
+    return None
 
 
 def _classic_script(ctx: CallContext) -> str:
@@ -202,6 +237,19 @@ def _bharat_audio(clip: BharatGreeting) -> dict:
     }
 
 
+def _bharat_session(ctx: CallContext, stream_sid: str, send, end) -> RecordedAudioSession | BharatHandoffSession:
+    clip = ctx.bharat_greeting
+    if clip is None:
+        raise RuntimeError("Saved campaign audio is unavailable")
+    audio = _bharat_audio(clip)
+    if ctx.mode == BHARAT_HANDOFF_MODE:
+        async def connect_live() -> RealtimeSession | None:
+            return await _select_ready_realtime(_start_realtime(ctx), lambda: _start_realtime(ctx, engine="openai"))
+
+        return BharatHandoffSession(stream_sid=stream_sid, send=send, on_end=end, connect_live=connect_live, **audio)
+    return RecordedAudioSession(stream_sid=stream_sid, send=send, on_end=end, **audio)
+
+
 def prepare_call(call_id: int) -> None:
     """The phone is ringing or was just answered: get the agent ready to speak before the audio stream connects."""
     if call_id in _prepared:
@@ -212,7 +260,7 @@ def prepare_call(call_id: int) -> None:
         if ctx is not None:
             _call_lead_ids[call_id] = ctx.lead_id
             if ctx.bharat_greeting is not None:
-                return {"type": "recorded", **_bharat_audio(ctx.bharat_greeting)}
+                return {"type": "bharat", "ctx": ctx}
         if ctx is not None and ctx.agent_mode == "recorded_audio":
             audio = ctx.extras.get("audio_greeting")
             if audio and audio.get("data"):
@@ -264,7 +312,7 @@ async def media_stream(websocket: WebSocket, call_id: int, token: str = ""):
         return
     await websocket.accept()
 
-    session: StreamSession | RealtimeSession | RecordedAudioSession | None = None
+    session: VoiceSession | None = None
     try:
         while True:
             raw = await websocket.receive_text()
@@ -299,8 +347,8 @@ async def media_stream(websocket: WebSocket, call_id: int, token: str = ""):
         await websocket.close()
 
 
-async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> StreamSession | RealtimeSession | RecordedAudioSession:
-    holder: dict[str, StreamSession | RealtimeSession | RecordedAudioSession] = {}
+async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> VoiceSession:
+    holder: dict[str, VoiceSession] = {}
 
     async def send(message: str) -> None:
         await websocket.send_text(message)
@@ -315,14 +363,18 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
     prepared = _prepared.pop(call_id, None)
     result = await prepared if prepared is not None else None
 
+    if isinstance(result, dict) and result.get("type") == "bharat":
+        session = _bharat_session(result["ctx"], stream_sid, send, end)
+        holder["session"] = session
+        await session.start()
+        return session
+
     if isinstance(result, dict) and result.get("type") == "recorded":
         print(f"[WS] recorded_audio mode (prepared) — playing {result['filename']}")
         session = RecordedAudioSession(
             pcm=result["pcm"],
             filename=result["filename"],
             language=result.get("language", "te"),
-            greeting_text=result.get("greeting_text", ""),
-            keypad_only=result.get("keypad_only", False),
             stream_sid=stream_sid,
             send=send,
             on_end=end,
@@ -345,8 +397,7 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         if ctx is not None:
             _call_lead_ids[call_id] = ctx.lead_id
             if ctx.bharat_greeting is not None:
-                session = RecordedAudioSession(stream_sid=stream_sid, send=send, on_end=end,
-                                               **_bharat_audio(ctx.bharat_greeting))
+                session = _bharat_session(ctx, stream_sid, send, end)
                 holder["session"] = session
                 await session.start()
                 return session
@@ -370,23 +421,11 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         realtime = _start_realtime(ctx)
 
     if realtime is not None:
-        if await realtime.wait_ready(timeout=4.0):
-            holder["session"] = realtime
-            await realtime.attach(stream_sid, send, end)
-            return realtime
-        await realtime.cancel()
-        if isinstance(realtime, GeminiLiveSession) and os.getenv("OPENAI_API_KEY"):
-            # Gemini failed (region refused, Vertex credentials, outage): retry this same call on
-            # OpenAI Realtime rather than the slower STT/LLM/TTS relay.
-            print("[WS] Gemini unavailable; retrying the call on OpenAI Realtime")
-            ctx = ctx or _load_context(call_id)
-            realtime = _start_realtime(ctx, engine="openai")
-            if realtime is not None and await realtime.wait_ready(timeout=4.0):
-                holder["session"] = realtime
-                await realtime.attach(stream_sid, send, end)
-                return realtime
-            if realtime is not None:
-                await realtime.cancel()
+        ready = await _select_ready_realtime(realtime, lambda: _start_realtime(ctx or _load_context(call_id), engine="openai"))
+        if ready is not None:
+            holder["session"] = ready
+            await ready.attach(stream_sid, send, end)
+            return ready
         print("[WS] realtime voice unavailable, falling back to the STT/LLM/TTS pipeline")
 
     ctx = ctx or _load_context(call_id)
@@ -410,7 +449,7 @@ def _save_recording(call: Call, session) -> None:
         print(f"[Recording] call {call.id}: saved {name}")
 
 
-def _persist(call_id: int, session: StreamSession | RealtimeSession | RecordedAudioSession | None) -> None:
+def _persist(call_id: int, session: VoiceSession | None) -> None:
     """Write transcript, outcome, billing, and conversation memory once the stream closes."""
     if session is not None and session.persisted:
         return
@@ -434,13 +473,14 @@ def _persist(call_id: int, session: StreamSession | RealtimeSession | RecordedAu
         lead = db.get(Lead, call.lead_id) if call.lead_id else None
         employee = db.get(AIEmployee, call.employee_id)
         summary = f"{len(session.turns)} turns; outcome={session.outcome()}"
-        if isinstance(session, RealtimeSession):
-            print(f"[Cost] call {call_id} {session.usage_report()}")
-            cost = session.cost_usd()
+        live = session.realtime if isinstance(session, BharatHandoffSession) else session
+        if isinstance(live, RealtimeSession):
+            print(f"[Cost] call {call_id} {live.usage_report()}")
+            cost = live.cost_usd()
             if cost is not None:
-                provider = "Gemini" if isinstance(session, GeminiLiveSession) else "OpenAI"
+                provider = "Gemini" if isinstance(live, GeminiLiveSession) else "OpenAI"
                 summary += f"; {provider} ${cost:.4f}"
-        appointment_at = session.appointment_at() if isinstance(session, RealtimeSession) else None
+        appointment_at = live.appointment_at() if isinstance(live, RealtimeSession) else None
         result = CallResult(outcome=session.outcome(), summary=summary, actions=session.actions, appointment_at=appointment_at)
         connected_seconds = session.frames_received * FRAME_MS // 1000
         finalize_call(db, call, employee, lead, result, connected_seconds=connected_seconds, now=datetime.utcnow())

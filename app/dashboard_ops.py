@@ -18,6 +18,7 @@ from sqlalchemy import extract, func, text
 
 from app.db import SessionLocal
 from app.streaming.call_recorder import recording_url
+from app.streaming.recorded import BHARAT_HANDOFF_MODE
 from app.models import (
     AIEmployee,
     ActivityLog,
@@ -379,6 +380,11 @@ def create_campaign(request: Request, payload: dict):
             return {"error": "Campaign configuration must be an object."}
         config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
         clip_id = payload.get("bharat_greeting_id")
+        handoff = payload.get("bharat_handoff", False)
+        if not isinstance(handoff, bool) or (handoff and clip_id is None):
+            return {"error": "Generate a Bharat greeting before enabling live handoff."}
+        if config.get("mode") == BHARAT_HANDOFF_MODE:
+            config.pop("mode")
         if clip_id is not None:
             if type(clip_id) is not int or language != "te":
                 return {"error": "Choose a generated Bharat greeting for a Telugu campaign."}
@@ -388,7 +394,7 @@ def create_campaign(request: Request, payload: dict):
             if emp is None or emp.tenant_id != tid:
                 return {"error": "Select a voice agent for this campaign."}
             config["bharat_greeting_id"] = clip.id
-            config["mode"] = "recorded_audio"
+            config["mode"] = BHARAT_HANDOFF_MODE if handoff else "recorded_audio"
             greeting = clip.text
         c = Campaign(
             tenant_id=tid,
@@ -461,6 +467,9 @@ def patch_campaign(request: Request, campaign_id: int, payload: dict):
             return {"error": "Campaign not found"}
         current_config = c.config if isinstance(c.config, dict) else {}
         clip_id = current_config.get("bharat_greeting_id")
+        handoff = payload.get("bharat_handoff", current_config.get("mode") == BHARAT_HANDOFF_MODE)
+        if not isinstance(handoff, bool) or (handoff and clip_id is None):
+            return {"error": "Live handoff requires a saved Bharat greeting."}
         if clip_id is not None:
             if payload.get("language", c.language) != "te" or str(payload.get("greeting", c.greeting)).strip() != c.greeting:
                 return {"error": "The greeting and language are fixed to the saved Bharat audio."}
@@ -468,13 +477,15 @@ def patch_campaign(request: Request, campaign_id: int, payload: dict):
                 emp = db.get(AIEmployee, payload["employee_id"]) if payload["employee_id"] else None
                 if emp is None or emp.tenant_id != tid:
                     return {"error": "Select a voice agent for this campaign."}
-        if "config" in payload:
-            config = payload["config"] or {}
+        if "config" in payload or "bharat_handoff" in payload:
+            config = payload.get("config", current_config) or {}
             if not isinstance(config, dict):
                 return {"error": "Campaign configuration must be an object."}
             config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
+            if config.get("mode") == BHARAT_HANDOFF_MODE:
+                config.pop("mode")
             if clip_id is not None:
-                config.update(bharat_greeting_id=clip_id, mode="recorded_audio")
+                config.update(bharat_greeting_id=clip_id, mode=BHARAT_HANDOFF_MODE if handoff else "recorded_audio")
             c.config = config
         for field in (
             "name", "objective", "language", "region", "greeting", "objections",

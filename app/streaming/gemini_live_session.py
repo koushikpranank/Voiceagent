@@ -184,10 +184,10 @@ class GeminiLiveSession(RealtimeSession):
                 factory.mark_gemini_location_blocked()
         finally:
             self._ws = None
-            if not self._ready.is_set():
+            if not self._ready.is_set() or self._on_end is None:
                 self.failed = True
                 self._ready.set()
-            elif self._on_end and not self.ended and self._end_task is None:
+            elif not self.ended and self._end_task is None:
                 self._end_task = asyncio.create_task(self._finish())
 
     def _setup_message(self) -> dict:

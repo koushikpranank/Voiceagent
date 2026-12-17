@@ -511,12 +511,14 @@ class RealtimeSession:
         local_time: datetime | None = None,
         language_style: str = "natural_mix",
         memory_context: str = "",
+        prerecorded_greeting: str = "",
     ):
         self._api_key = api_key
         self._model = model
         self._speed = min(1.5, max(0.25, speech_rate))
         self._language = language
         self._greeting = greeting.strip()
+        self._prerecorded_greeting = prerecorded_greeting
         self._caller_name = " ".join(caller_name.split())[:60]
         # When the call happens for the caller: booked days and times are read in their time zone.
         self._call_time = local_time or datetime.now(DEFAULT_ZONE)
@@ -564,6 +566,12 @@ class RealtimeSession:
             )
         details = call_details(self._caller_name, caller_notes, local_time)
         self._instructions = "\n\n".join(part for part in (script, details, style, memory_context) if part)
+        if prerecorded_greeting:
+            self._instructions += (
+                "\n\nThe campaign's prerecorded greeting has already played. The caller pressed 1 to speak with you. "
+                "Continue the conversation without repeating the recorded greeting or asking for a keypress again. "
+                f"They heard this recording: {prerecorded_greeting}"
+            )
 
         self.actions: list[str] = []
         self.ended = False
@@ -645,6 +653,7 @@ class RealtimeSession:
     async def cancel(self) -> None:
         gate = self._echo_gate
         print(f"[Realtime] echo gate: {gate.blocked_frames} frames silenced, agent level {gate.agent_level:.0f}")
+        self._on_end = None  # a cancelled phone session is finalized by the media WebSocket
         for task in (self._silence_task, self._end_task, self._task):
             if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
@@ -708,10 +717,10 @@ class RealtimeSession:
             print(f"[Realtime] socket error: {type(e).__name__}: {e}")
         finally:
             self._ws = None
-            if not self._ready.is_set():
+            if not self._ready.is_set() or self._on_end is None:
                 self.failed = True
                 self._ready.set()
-            elif self._on_end and not self.ended and self._end_task is None:
+            elif not self.ended and self._end_task is None:
                 # The model connection dropped mid-call: hang up rather than leave dead air.
                 self._end_task = asyncio.create_task(self._finish())
 
@@ -759,6 +768,8 @@ class RealtimeSession:
         }
 
     def _opening_instruction(self) -> str:
+        if self._prerecorded_greeting:
+            return "Briefly thank the caller for choosing to speak, then ask how you can help in Telugu and wait for the reply."
         if self._greeting:
             return (
                 "The person has just picked up. Open the call by saying this line naturally "

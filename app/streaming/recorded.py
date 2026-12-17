@@ -18,6 +18,7 @@ from app.streaming.yes_no import (
 
 # After the message, how long to wait for the caller to start answering before hanging up.
 ANSWER_WAIT_SECONDS = 6.0
+BHARAT_HANDOFF_MODE = "bharat_handoff"
 
 
 def _to_pcm_8k(audio_bytes: bytes, content_type: str) -> bytes:
@@ -63,12 +64,14 @@ class RecordedAudioSession:
         thanks: Callable[[str], bytes] | None = None,
         greeting_text: str = "",
         keypad_only: bool = False,
+        on_yes: Callable[[], Awaitable[None]] | None = None,
     ):
         self._pcm = pcm
         self._audio_b64 = audio_b64
         self._content_type = content_type
         self._greeting_text = greeting_text
         self._keypad_only = keypad_only
+        self._on_yes = on_yes
         self._filename = filename
         self.stream_sid = stream_sid
         self._send = send
@@ -101,6 +104,9 @@ class RecordedAudioSession:
             await self._play()
             if not self._answer:
                 await self._listen()
+            if self._answer == "yes" and self._on_yes is not None:
+                await self._on_yes()
+                return
         except Exception as e:
             print(f"[RECORDED] error: {e}")
         self._result = self._result or (f"said_{self._answer}" if self._answer else "no_reply")
@@ -128,7 +134,10 @@ class RecordedAudioSession:
             await self._safe_send(media_message(self.stream_sid, chunk))
             if i == 0 and self._greeting_text:
                 self.turns.append(("agent", self._greeting_text))
-            if await self._pressed_within(len(chunk) / (8000 * 2)):
+            duration = len(chunk) / (8000 * 2)
+            if self._on_yes is not None:
+                await asyncio.sleep(duration)  # finish the greeting before starting the live connection
+            elif await self._pressed_within(duration):
                 await self._safe_send(clear_message(self.stream_sid))  # they answered: stop the message
                 if self.recorder:
                     self.recorder.cut_agent(time.monotonic())

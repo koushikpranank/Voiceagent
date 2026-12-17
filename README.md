@@ -41,6 +41,8 @@ Run the Bharat Voice AI API with the Padmavathi and Venkatesh stock voices on a 
 
 In **Create Campaign**, select Telugu, a contact list, and an agent with a caller number. In **Script & Logic**, choose **Bharat Voice AI · Prerecorded Telugu**, enter a greeting with keypad instructions, and select a voice. Use **Generate preview** to listen, then save or launch the campaign. SUMA saves the exact preview audio with the campaign and reuses it on each call. Keypad 1 records `said_yes` and keypad 2 records `said_no` in Call History. A live voice provider is unnecessary for this mode. To enable local call recording playback, set `VA_RECORDINGS_DIR=recordings` before startup.
 
+Choose **Bharat Voice AI · Press 1 for live AI** to play the saved greeting first and continue with Gemini Live or OpenAI Realtime on the same call. Include the keypad instructions in the greeting. An early 1 is queued until the greeting ends. A 2 or no response ends the call without starting a live AI session. This mode uses the configured realtime provider and its voice. If Gemini fails during setup and OpenAI is configured, Voiceagent tries OpenAI. Call History combines the greeting, keypress, and live transcript, with outcome `live_unavailable` if neither live connection can start.
+
 ## Compliance note
 
 Before placing real calls in India you need DLT registration, DND/NDNC screening against the official registry, recorded consent for each list, and legal review. The code enforces the checks it can; the rest is a process requirement.

@@ -907,7 +907,7 @@ async function renderAllCampaigns() {
                 <div class="font-semibold">${esc(c.name)}</div>
                 <div class="text-[11px] text-on-surface-variant">${esc(c.code||'')} · ${esc(c.agent||'')}</div>
                 ${c.config?.bharat_greeting_id ? `
-                  <div class="text-[11px] text-on-surface-variant mt-1">Bharat Voice AI · Prerecorded</div>
+                  <div class="text-[11px] text-on-surface-variant mt-1">${c.config.mode==='bharat_handoff' ? 'Bharat Voice AI · Press 1 for live AI' : 'Bharat Voice AI · Prerecorded'}</div>
                   <audio class="mt-1 h-8 w-48 max-w-full" controls preload="none" aria-label="Saved Bharat greeting" src="/dashboard/api/bharat-greetings/${Number(c.config.bharat_greeting_id)}/audio"></audio>
                 ` : ''}
               </td>
@@ -1069,14 +1069,15 @@ function _renderWizard() {
       <div>
         <label for="wGreeting" class="text-[12px] font-semibold text-on-surface-variant mb-1.5 block">Opening Greeting</label>
         <textarea class="textarea h-20" id="wGreeting" oninput="_wClearBharatPreview()" placeholder="నమస్కారం! మీ కోసం ఒక చిన్న సమాచారం.">${esc(d.greeting)}</textarea>
-        <p class="text-[11px] text-on-surface-variant mt-1">${d.bharatEnabled ? 'Use one Telugu greeting for all contacts. Tell callers to press 1 for yes or 2 for no.' : 'Use {{name}}, {{phone}} as variables'}</p>
+        <p class="text-[11px] text-on-surface-variant mt-1">${d.bharatHandoff ? 'Tell callers to press 1 to speak with the AI agent or 2 to decline. The live agent joins after the greeting.' : d.bharatEnabled ? 'Use one Telugu greeting for all contacts. Tell callers to press 1 for yes or 2 for no.' : 'Use {{name}}, {{phone}} as variables'}</p>
       </div>
       ${d.language==='te' ? `
         <div class="border border-surface-container-high rounded-xl p-4 space-y-3">
           <label for="wGreetingSource" class="block text-[12px] font-semibold">Greeting source</label>
           <select class="select" id="wGreetingSource" onchange="_wSetGreetingSource(this.value)">
             <option value="agent" ${!d.bharatEnabled?'selected':''}>Use agent settings</option>
-            <option value="bharat" ${d.bharatEnabled?'selected':''}>Bharat Voice AI · Prerecorded Telugu</option>
+            <option value="bharat" ${d.bharatEnabled&&!d.bharatHandoff?'selected':''}>Bharat Voice AI · Prerecorded Telugu</option>
+            <option value="bharat_handoff" ${d.bharatHandoff?'selected':''}>Bharat Voice AI · Press 1 for live AI</option>
           </select>
           ${d.bharatEnabled ? `
             <div class="flex flex-col sm:flex-row sm:items-end gap-3">
@@ -1153,6 +1154,7 @@ function _renderWizard() {
           ['Contact List ID', d.contact_list_id||'(none selected)'],
           ['Agent ID', d.employee_id||'(none selected)'],
           ...(d.bharatEnabled ? [['Greeting source', `Bharat Voice AI · ${d.bharatVoice==='venkatesh'?'Venkatesh':'Padmavathi'}`]] : []),
+          ...(d.bharatHandoff ? [['Call flow', 'Recorded greeting → press 1 → live AI']] : []),
           ['Calling Window', `${d.window_start||'09:30'} – ${d.window_end||'18:30'}`],
           ['Concurrency', d.concurrency||40],
           ['Max Retries', d.max_retries||3],
@@ -1228,6 +1230,7 @@ function _wCollect() {
     d.region = $('wRegion')?.value||d.region;
     if(d.language !== 'te') {
       d.bharatEnabled = false;
+      d.bharatHandoff = false;
       d.bharatClip = null;
     }
   } else if(s===4) {
@@ -1249,7 +1252,8 @@ function _wSelectAgent(id) { _wizard.data.employee_id = id; _renderWizard(); }
 
 function _wSetGreetingSource(source) {
   _wCollect();
-  _wizard.data.bharatEnabled = source === 'bharat';
+  _wizard.data.bharatEnabled = source === 'bharat' || source === 'bharat_handoff';
+  _wizard.data.bharatHandoff = source === 'bharat_handoff';
   _renderWizard();
 }
 
@@ -1330,8 +1334,9 @@ async function _wizardSubmit() {
   if(!d.name.trim()) { toast('Campaign name required', false); return; }
   if(!_wBharatReady()) return;
   const isDraft = $('wSaveDraft')?.checked;
-  const {bharatEnabled, bharatClip, bharatVoice, ...campaign} = d;
-  const payload = {...campaign, status:'draft', apply_to_leads:true, bharat_greeting_id: bharatEnabled ? bharatClip : null};
+  const {bharatEnabled, bharatHandoff, bharatClip, bharatVoice, ...campaign} = d;
+  const payload = {...campaign, status:'draft', apply_to_leads:true,
+    bharat_greeting_id: bharatEnabled ? bharatClip : null, bharat_handoff: Boolean(bharatHandoff)};
   const submit = $('wSubmitButton');
   submit.disabled = true;
   const r = await api('/api/campaigns', {method:'POST', body:JSON.stringify(payload)});
