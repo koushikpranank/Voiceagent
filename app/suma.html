@@ -17,25 +17,22 @@ html,body{margin:0;padding:0;height:100%}
 html{color-scheme:dark}
 body{overscroll-behavior:none}
 
-/* ═══════════════════════════════════════════════════════════
-   SIGNAL DESK — matte console field, hairline ruling, one signal
-   (direction contract lives as the first child of <body>; seed 40fd7a26)
-   ═══════════════════════════════════════════════════════════ */
+
 :root{
-  --console-0:#0b0b0d;   /* deepest ground */
-  --console-1:#111113;   /* rack panel */
-  --console-2:#161619;   /* raised well */
-  --well:#0e0e10;        /* inset input/data well */
-  --rule:#26262c;        /* hairline */
-  --rule-2:#34343c;      /* stronger hairline */
-  --ink:#ebeae6;         /* primary, warm near-white */
-  --ink-2:#9b9a93;       /* secondary, warm-neutral (>=4.5:1 on panel) */
-  --ink-3:#6d6c66;       /* tertiary / engraved labels */
-  --signal:#ff9e2c;      /* sodium on-air amber — lights only the live thing */
-  --signal-ink:#1a1206;  /* ink on the signal key */
+  --console-0:#0b0b0d;
+  --console-1:#111113;
+  --console-2:#161619;
+  --well:#0e0e10;
+  --rule:#26262c;
+  --rule-2:#34343c;
+  --ink:#ebeae6;
+  --ink-2:#9b9a93;
+  --ink-3:#6d6c66;
+  --signal:#ff9e2c;
+  --signal-ink:#1a1206;
   --signal-glow:rgba(255,158,44,.45);
-  --good:#46c06f;        /* connected / ok */
-  --bad:#ff5247;         /* failed / error */
+  --good:#46c06f;
+  --bad:#ff5247;
   --mono:'JetBrains Mono',ui-monospace,monospace;
   --sans:'Archivo',system-ui,sans-serif;
   --ease:cubic-bezier(.16,1,.3,1);
@@ -56,7 +53,7 @@ body{
 ::-webkit-scrollbar-thumb:hover{background:#45454e}
 *{scrollbar-width:thin;scrollbar-color:var(--rule-2) var(--console-0)}
 
-/* ---- Authored-SVG icon holder (replaces the old icon font) ---- */
+
 .material-symbols-outlined{display:inline-flex;align-items:center;justify-content:center;width:1em;height:1em;font-size:18px;vertical-align:middle;line-height:1;color:currentColor;flex:none}
 .material-symbols-outlined svg{display:block;width:100%;height:100%}
 .icon-sm{font-size:15px}
@@ -65,11 +62,11 @@ body{
 .hidden{display:none!important}
 .glass{backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);background:rgba(17,17,19,.82)}
 
-/* ---- Toast: a printed status slip ---- */
+
 .toast{position:fixed;bottom:24px;left:16px;right:16px;z-index:200;padding:12px 16px;font-family:var(--mono);font-size:12px;letter-spacing:.02em;border:1px solid var(--rule-2);border-left:2px solid var(--signal);background:var(--console-2);color:var(--ink);opacity:0;transform:translateY(8px);transition:opacity .25s var(--ease),transform .25s var(--ease);pointer-events:none;max-width:360px;margin:0 auto;box-shadow:0 20px 50px -20px rgba(0,0,0,.8)}
 .toast.show{opacity:1;transform:none}
 
-/* ---- Modal: a panel on a darkened field ---- */
+
 .modal-bg{position:fixed;inset:0;background:rgba(5,5,6,.72);z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}
 @media(max-width:640px){
   .modal-bg{align-items:flex-end;padding:0}
@@ -79,7 +76,7 @@ body{
 .sidebar-overlay{display:none;position:fixed;inset:0;background:rgba(5,5,6,.6);z-index:45}
 @media(max-width:1023px){.sidebar-overlay.open{display:block}}
 
-/* ---- Nav: engraved register rows, signal lights the current ---- */
+
 .nav-link{position:relative;display:flex;align-items:center;gap:10px;padding:8px 11px;font-family:var(--sans);font-size:12.5px;font-weight:500;letter-spacing:.01em;color:var(--ink-2);cursor:pointer;text-decoration:none;transition:color .15s var(--ease),background .15s var(--ease);white-space:nowrap}
 .nav-link::before{content:'';position:absolute;left:0;top:6px;bottom:6px;width:2px;background:transparent;transition:background .15s var(--ease)}
 .nav-link .material-symbols-outlined{color:var(--ink-3);transition:color .15s var(--ease)}
@@ -89,11 +86,11 @@ body{
 .nav-link.active::before{background:var(--signal)}
 .nav-link.active .material-symbols-outlined{color:var(--signal)}
 
-/* ---- Cards become hairline-ruled plates ---- */
+
 .kpi-card{background:var(--console-1);border:1px solid var(--rule);padding:18px;transition:border-color .18s var(--ease)}
 .kpi-card:hover{border-color:var(--rule-2)}
 
-/* ---- Buttons: the console key (signal) + neutral keys ---- */
+
 .btn-primary{display:inline-flex;align-items:center;gap:7px;padding:9px 16px;background:var(--signal);color:var(--signal-ink);font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;border:1px solid #ffb257;transition:filter .14s var(--ease),transform .08s var(--ease)}
 .btn-primary:hover{filter:brightness(1.08)}
 .btn-primary:active{transform:translateY(1px)}
@@ -103,7 +100,7 @@ body{
 .btn-ghost{display:inline-flex;align-items:center;gap:7px;padding:8px 13px;background:transparent;color:var(--ink-2);font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:.07em;text-transform:uppercase;cursor:pointer;border:1px solid var(--rule);transition:all .14s var(--ease)}
 .btn-ghost:hover{background:var(--console-2);border-color:var(--rule-2);color:var(--ink)}
 
-/* ---- Badges: printed state marks (mono, tracked) ---- */
+
 .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;border:1px solid var(--rule-2);color:var(--ink-2);background:var(--console-2)}
 .badge::before{content:'';width:5px;height:5px;background:currentColor;flex:none}
 .badge-green{color:var(--good);border-color:rgba(70,192,111,.4);background:rgba(70,192,111,.08)}
@@ -113,14 +110,14 @@ body{
 .badge-gray{color:var(--ink-3);border-color:var(--rule);background:var(--console-2)}
 .badge-purple{color:var(--ink-2);border-color:var(--rule-2);background:var(--console-2)}
 
-/* ---- Inputs: inset wells with a signal-lit focus edge ---- */
+
 .input,.textarea,.select{width:100%;padding:9px 12px;border:1px solid var(--rule);background:var(--well);color:var(--ink);font-family:var(--sans);font-size:13px;outline:none;transition:border-color .15s var(--ease),background .15s var(--ease)}
 .input::placeholder,.textarea::placeholder{color:#7d7c76}
 .input:focus,.textarea:focus,.select:focus{border-color:var(--rule-2);background:#101012;box-shadow:inset 2px 0 0 var(--signal)}
 .textarea{resize:vertical;font-family:inherit;line-height:1.5}
 .select{cursor:pointer;appearance:none;padding-right:34px;background-image:url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%239b9a93' stroke-width='1.6'%3e%3cpath d='M5.5 8l4.5 4 4.5-4'/%3e%3c/svg%3e");background-repeat:no-repeat;background-position:right 11px center;background-size:15px}
 
-/* ---- Tables: hairline-ruled registers ---- */
+
 .table{width:100%;border-collapse:separate;border-spacing:0}
 .table th{padding:10px 14px;text-align:left;font-family:var(--mono);font-size:10px;font-weight:600;color:var(--ink-3);letter-spacing:.12em;text-transform:uppercase;border-bottom:1px solid var(--rule-2)}
 .table td{padding:12px 14px;font-size:13px;color:var(--ink);border-bottom:1px solid var(--rule)}
@@ -128,12 +125,12 @@ body{
 .table tbody tr:hover td{background:var(--console-2)}
 .table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
 
-/* ---- Chips ---- */
+
 .chip{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--ink-2);border:1px solid var(--rule);background:var(--console-2);cursor:pointer;transition:all .15s var(--ease)}
 .chip:hover{border-color:var(--rule-2);color:var(--ink)}
 .chip.selected{background:var(--signal);color:var(--signal-ink);border-color:#ffb257}
 
-/* ---- Wizard steps as printed marks ---- */
+
 .wizard-step{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);cursor:pointer}
 .wizard-step.active{color:var(--signal)}
 .wizard-step.done{color:var(--good)}
@@ -141,14 +138,14 @@ body{
 .wizard-step.done .step-num{background:rgba(70,192,111,.12);border-color:var(--good);color:var(--good)}
 .wizard-step.active .step-num{background:var(--signal);border-color:#ffb257;color:var(--signal-ink)}
 
-/* ═══════ On-air rack: each active call is a channel strip ═══════ */
+
 .call-card{position:relative;background:var(--console-1);border:1px solid var(--rule);padding:13px 14px 13px 16px;transition:border-color .18s var(--ease),background .18s var(--ease);cursor:pointer}
 .call-card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--rule-2);transition:background .18s var(--ease)}
 .call-card:hover{border-color:var(--rule-2);background:var(--console-2)}
 .call-card.selected{border-color:var(--rule-2);background:var(--console-2)}
 .call-card.selected::before{background:var(--signal)}
 
-/* ---- Signal lamp (radial lens emission, never a box-shadow halo) ---- */
+
 .pulse-ring{position:relative;width:9px;height:9px;flex:none;display:inline-block;background:var(--ink-3)}
 .pulse-ring::after{content:'';position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%);pointer-events:none;background:radial-gradient(circle,transparent 60%,transparent 60%)}
 .pulse-green{background:radial-gradient(circle at 50% 38%,#b6f0c9 0%,var(--good) 55%,#1f6b38 100%);animation:lamp-breathe 2.4s var(--ease) infinite}
@@ -160,7 +157,7 @@ body{
 .pulse-gray{background:var(--ink-3)}
 @keyframes lamp-breathe{0%,100%{opacity:.5}50%{opacity:1}}
 
-/* ---- Live VU level meter (broadcast rack signature) ---- */
+
 .vu{display:inline-flex;align-items:flex-end;gap:2px;height:16px}
 .vu i{width:3px;background:var(--good);transform-origin:bottom;transform:scaleY(.3);animation:vu-run 1s var(--ease) infinite}
 .vu i:nth-child(1){height:40%;animation-delay:0s}
@@ -172,12 +169,12 @@ body{
 .vu.idle i{animation:none;transform:scaleY(.25);background:var(--ink-3)}
 @keyframes vu-run{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
 
-/* ---- Data marks ---- */
+
 .bar-chart-bar{transition:transform .5s var(--ease)}
 .donut-seg{transition:stroke-dashoffset .6s var(--ease)}
 .sidebar-section-label{font-family:var(--mono);font-size:9.5px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3);padding:14px 11px 5px}
 
-/* ---- Range slider ---- */
+
 .range-track{-webkit-appearance:none;width:100%;height:2px;background:var(--rule-2);outline:none}
 .range-track::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;background:var(--signal);border:1px solid #ffb257;cursor:pointer}
 .range-track::-moz-range-thumb{width:14px;height:14px;background:var(--signal);border:1px solid #ffb257;cursor:pointer;border-radius:0}
@@ -197,9 +194,7 @@ body{
   .pulse-green,.pulse-blue,.pulse-orange,.vu i{animation:none}
 }
 
-/* ═══════════════════════════════════════════════════════════
-   DIALER — a hand console: matte black, hairline rules, mono
-   ═══════════════════════════════════════════════════════════ */
+
 .phone-case{
   width:370px;max-width:100%;height:720px;
   background:linear-gradient(180deg,#141416,#0b0b0d);
@@ -230,7 +225,7 @@ body{
 .dial-btn .digit{font-size:22px;font-weight:600;color:var(--ink);line-height:1}
 .dial-btn .sub{font-family:var(--mono);font-size:8px;font-weight:600;letter-spacing:.16em;color:var(--ink-3);margin-top:2px}
 
-/* ---- In-call level meter ---- */
+
 .eq-container{display:flex;align-items:flex-end;gap:3px;height:28px}
 .eq-bar{width:3.5px;background:var(--good);transform-origin:bottom;height:26px;transform:scaleY(.2);animation:eq-run 1s ease-in-out infinite alternate}
 @keyframes eq-run{0%{transform:scaleY(.15);opacity:.5}100%{transform:scaleY(1);opacity:1}}
@@ -242,20 +237,12 @@ body{
 </style>
 </head>
 <body class="bg-surface font-sans text-on-surface">
-<!--
-  DIRECTION CONTRACT — seed 40fd7a26 (mode: operate)
-  THESIS: SUMA runs live voice operations, so its console is a broadcast operations desk — an on-air rack of channel strips — not a pastel SaaS dashboard of soft cards.
-  OWN-WORLD: Matte console black; every divider a 1px hairline, zero radius on structural chrome; type is Archivo + a JetBrains Mono label/data voice (uppercase tracked labels, ₹ in mono); ONE sodium-amber signal that lights only the live/active thing (on-air lamp, current nav, focused field, primary key); --good / --bad carry connected / failed call states. States are printed marks (hairline idle → solid signal → struck done), never glow-as-decoration; emission is a radial-gradient lens, never a colored box-shadow.
-  STORY: An operator watches the live board — each active call a channel strip with a signal lamp and a running level meter, status reading like a dispatch board (DIALING / CONNECTED / DONE), cost in ₹ forward — and works the campaigns, leads, agents and recordings from the same ruled registers.
-  SIGNATURE: Live Calls is an on-air rack: a dispatch readout strip, a register of channel strips with VU meters, and an ON AIR · MASTER strip over the live transcript.
-  FORM: Signal Desk — grounded candidate 3; seed key 40fd7a26.
-  FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
--->
 
-<!-- SIDEBAR OVERLAY (mobile) -->
+
+
 <div id="sidebarOverlay" class="sidebar-overlay" onclick="closeSidebar()"></div>
 
-<!-- SIDEBAR -->
+
 <aside id="sidebar" class="fixed left-0 top-0 h-screen w-60 bg-panel border-r border-surface-container-high z-50 flex flex-col overflow-hidden">
   <div class="h-14 px-4 flex items-center gap-3 border-b border-surface-container-high">
     <div class="h-8 w-8 rounded-xl bg-primary flex items-center justify-center">
@@ -283,7 +270,7 @@ body{
   </div>
 </aside>
 
-<!-- HEADER -->
+
 <header class="top-header fixed top-0 left-60 right-0 h-14 bg-panel/80 backdrop-blur-sm border-b border-surface-container-high z-40 flex items-center justify-between px-3 sm:px-5">
   <div class="flex items-center gap-2 sm:gap-3 min-w-0">
     <button id="menuBtn" onclick="toggleSidebar()" class="lg:hidden p-1.5 -ml-1 rounded-lg hover:bg-surface-container-low transition-colors flex-shrink-0">
@@ -314,12 +301,12 @@ body{
   </div>
 </header>
 
-<!-- MAIN -->
+
 <main class="main-content lg:pl-60 pt-14 min-h-screen">
   <div id="view" class="p-3 sm:p-5"></div>
 </main>
 
-<!-- FLOATING PHONE DIALER BUTTON -->
+
 <button id="floatingDialerBtn" onclick="openPhoneDialer()" title="Open Phone Dialer" class="fixed bottom-6 right-6 z-40 w-14 h-14 rounded-full bg-good hover:bg-[#3bb365] text-[#07140c] shadow-2xl flex items-center justify-center hover:scale-110 active:scale-95 transition-all">
   <span class="material-symbols-outlined text-[26px]">dialpad</span>
 </button>
@@ -328,12 +315,12 @@ body{
 <div id="modal" class="modal-bg hidden" onclick="closeModal(event)"></div>
 
 <script>
-// ═══════════════════════════════════════════════════════════
-// SIGNAL DESK ICONS — authored inline line SVGs, one 1.6px stroke.
-// Replaces the former Material Symbols icon font. Each entry is the
-// inner markup of a 24×24 viewBox; paintIcons() wraps it and swaps it
-// into every .material-symbols-outlined span (static or JS-rendered).
-// ═══════════════════════════════════════════════════════════
+
+
+
+
+
+
 const SUMA_ICONS = {
   add:'<path d="M12 5v14M5 12h14"/>',
   add_circle:'<circle cx="12" cy="12" r="8.2"/><path d="M12 8.4v7.2M8.4 12h7.2"/>',
@@ -424,7 +411,7 @@ const ICON_FALLBACK = '<circle cx="12" cy="12" r="7.5"/>';
 function iconSvg(name){
   const key = (name||'').trim();
   const inner = SUMA_ICONS[key] || SUMA_ICONS[ICON_ALIASES[key]] || ICON_FALLBACK;
-  const filled = /_circle$/.test(key) && false; // all line-style
+  const filled = /_circle$/.test(key) && false;
   return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+inner+'</svg>';
 }
 
@@ -439,7 +426,7 @@ function paintIcons(root){
   });
 }
 
-// Observe for JS-rendered screens and paint their icons.
+
 const _iconObserver = new MutationObserver(muts => {
   let dirty = false;
   for(const m of muts){ if(m.addedNodes && m.addedNodes.length){ dirty = true; break; } }
@@ -449,12 +436,12 @@ document.addEventListener('DOMContentLoaded', () => {
   paintIcons(document);
   _iconObserver.observe(document.body, {childList:true, subtree:true});
 });
-// Paint immediately for anything already parsed.
+
 paintIcons(document);
 
-// ═══════════════════════════════════════════════════════════
-// AUTH CHECK — redirect to login if not authenticated
-// ═══════════════════════════════════════════════════════════
+
+
+
 (async function checkAuth() {
   try {
     const res = await fetch('/dashboard/api/auth/me', {credentials: 'same-origin'});
@@ -463,7 +450,7 @@ paintIcons(document);
       return;
     }
     const me = await res.json();
-    // Populate sidebar user info
+
     const initials = (me.name || me.email || '?')[0].toUpperCase();
     const av = document.getElementById('userAvatar');
     const un = document.getElementById('userName');
@@ -495,9 +482,9 @@ function closeSidebar() {
   document.getElementById('sidebarOverlay').classList.remove('open');
 }
 
-// ═══════════════════════════════════════════════════════════
-// NAVIGATION CONFIG
-// ═══════════════════════════════════════════════════════════
+
+
+
 const NAV = [
   {label:"Operations",items:[
     {id:"dashboard",icon:"grid_view",title:"Dashboard"},
@@ -521,9 +508,9 @@ const NAV = [
   ]},
 ];
 
-// ═══════════════════════════════════════════════════════════
-// UTILITIES
-// ═══════════════════════════════════════════════════════════
+
+
+
 const $ = id => document.getElementById(id);
 const api = async (path, opts={}) => {
   try {
@@ -544,9 +531,9 @@ const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>
 const statusColor = s => ({dialing:'badge-blue',connected:'badge-green',completed:'badge-gray',no_answer:'badge-orange',busy:'badge-orange',failed:'badge-red'}[s]||'badge-gray');
 const campaignColor = s => ({running:'badge-green',paused:'badge-orange',draft:'badge-gray',completed:'badge-blue',scheduled:'badge-purple'}[s]||'badge-gray');
 
-// ═══════════════════════════════════════════════════════════
-// ROUTING
-// ═══════════════════════════════════════════════════════════
+
+
+
 const route = () => location.hash.replace('#','') || 'dashboard';
 const go = r => { location.hash = r; };
 
@@ -582,9 +569,9 @@ function showModal(html) {
 
 function hideModal() { $('modal').classList.add('hidden'); $('modal').innerHTML = ''; }
 
-// ═══════════════════════════════════════════════════════════
-// SHARE REPORT LINKS (login-free, token + 4-digit passcode, aggregate-only)
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function shareLink(kind, id) {
   const ep = kind === 'c' ? `/api/campaigns/${id}/share` : `/api/employees/${id}/share`;
   const d = await api(ep);
@@ -628,9 +615,9 @@ function copyShare(id, msg) {
   } else { try { document.execCommand('copy'); done(); } catch (e) {} }
 }
 
-// ═══════════════════════════════════════════════════════════
-// DASHBOARD (Screen 1)
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderDashboard() {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading dashboard…</div>`;
   const data = await api('/api/overview');
@@ -643,7 +630,7 @@ async function renderDashboard() {
   const campaigns = data.campaigns || [];
   const pipeline = data.pipeline || {};
 
-  // Build bar chart
+
   const maxBar = Math.max(...hourly, 1);
   const hourlyBars = hourly.map((v,i) => `
     <div class="flex flex-col items-center gap-1" style="width:14px">
@@ -652,13 +639,13 @@ async function renderDashboard() {
     </div>
   `).join('');
 
-  // Trend chart
+
   const maxTrend = Math.max(...trend.map(d=>d.placed), 1);
   const tW = 400, tH = 80;
   const pts = trend.map((d,i) => `${Math.round(i*(tW/(trend.length-1)))},${Math.round(tH - (d.placed/maxTrend)*tH)}`).join(' ');
   const area = trend.length>1 ? `M ${pts.split(' ')[0]} L ${pts.split(' ').slice(1).join(' L ')} L ${tW},${tH} L 0,${tH} Z` : '';
 
-  // Donut chart
+
   const outcomeKeys = Object.keys(outcomes);
   const total = Object.values(outcomes).reduce((a,b)=>a+b,0)||1;
   const colors = ['#ff9e2c','#46c06f','#9b9a93','#6d6c66','#ff5247','#34343c'];
@@ -673,7 +660,7 @@ async function renderDashboard() {
   $('view').innerHTML = `
     <div class="max-w-7xl mx-auto space-y-5">
 
-      <!-- Header Row -->
+
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 class="text-lg sm:text-xl font-bold text-on-surface">Operations Dashboard</h1>
@@ -686,7 +673,7 @@ async function renderDashboard() {
         </div>
       </div>
 
-      <!-- KPI Grid -->
+
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         ${[
           {label:'Total Contacts',val:k.contacts??0,icon:'contacts',color:'text-primary',sub:'In pipeline'},
@@ -708,7 +695,7 @@ async function renderDashboard() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- Call Volume Trend -->
+
         <div class="lg:col-span-2 bg-panel rounded-2xl p-4 sm:p-5 shadow-card">
           <div class="flex items-center justify-between mb-4">
             <div>
@@ -737,14 +724,14 @@ async function renderDashboard() {
               ${trend.map(d=>`<span class="text-[10px] text-on-surface-variant">${d.label}</span>`).join('')}
             </div>
           </div>
-          <!-- Hourly Activity -->
+
           <div class="mt-4 pt-4 border-t border-surface-container-high">
             <div class="text-[11px] font-semibold text-on-surface-variant mb-2">Hourly Activity</div>
             <div class="flex items-end gap-0.5" style="height:64px">${hourlyBars}</div>
           </div>
         </div>
 
-        <!-- Outcome Donut -->
+
         <div class="bg-panel rounded-2xl p-5 shadow-card">
           <h3 class="font-semibold text-on-surface mb-1">Call Outcomes</h3>
           <p class="text-[12px] text-on-surface-variant mb-4">Distribution</p>
@@ -770,7 +757,7 @@ async function renderDashboard() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- Campaigns Table -->
+
         <div class="lg:col-span-2 bg-panel rounded-2xl shadow-card overflow-hidden">
           <div class="px-5 py-4 border-b border-surface-container-high flex items-center justify-between">
             <h3 class="font-semibold text-on-surface">Active Campaigns</h3>
@@ -816,9 +803,9 @@ async function renderDashboard() {
           </div>
         </div>
 
-        <!-- Right: Pipeline + Appointments -->
+
         <div class="flex flex-col gap-4">
-          <!-- Pipeline Health -->
+
           <div class="bg-panel rounded-2xl p-5 shadow-card">
             <h3 class="font-semibold text-on-surface mb-3">AI Pipeline Health</h3>
             ${Object.entries(pipeline).map(([k2, p]) => `
@@ -832,7 +819,7 @@ async function renderDashboard() {
             `).join('')}
           </div>
 
-          <!-- Next Appointment -->
+
           <div class="bg-primary-container rounded-2xl p-5 text-on-primary-container">
             <div class="flex items-center gap-2 mb-3 opacity-80">
               <span class="material-symbols-outlined" style="font-size:16px">calendar_month</span>
@@ -857,7 +844,7 @@ async function renderDashboard() {
     </div>
   `;
 
-  // Poll live count
+
   updateLiveCount();
 }
 
@@ -880,9 +867,9 @@ async function resumeAll() {
   renderDashboard();
 }
 
-// ═══════════════════════════════════════════════════════════
-// ALL CAMPAIGNS (Screen subset)
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderAllCampaigns() {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading…</div>`;
   const campaigns = await api('/api/campaigns');
@@ -908,6 +895,7 @@ async function renderAllCampaigns() {
                 <div class="text-[11px] text-on-surface-variant">${esc(c.code||'')} · ${esc(c.agent||'')}</div>
                 ${c.config?.bharat_greeting_id ? `
                   <div class="text-[11px] text-on-surface-variant mt-1">${c.config.mode==='bharat_handoff' ? 'Bharat Voice AI · Press 1 for live AI' : 'Bharat Voice AI · Prerecorded'}</div>
+                  ${c.config.bharat_profile ? `<div class="text-[11px] text-on-surface-variant">${esc(c.config.bharat_profile.name)} · v${Number(c.config.bharat_profile.version)}</div>` : ''}
                   <audio class="mt-1 h-8 w-48 max-w-full" controls preload="none" aria-label="Saved Bharat greeting" src="/dashboard/api/bharat-greetings/${Number(c.config.bharat_greeting_id)}/audio"></audio>
                 ` : ''}
               </td>
@@ -948,12 +936,15 @@ async function resumeCampaign(id) {
   renderAllCampaigns();
 }
 
-// ═══════════════════════════════════════════════════════════
-// CREATE CAMPAIGN WIZARD (Screen 2)
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _wizard = {step:1,data:{name:'',objective:'Appointment Booking',language:'te',region:'',greeting:'',objections:[{trigger:'',response:''}],concurrency:40,window_start:'09:30',window_end:'18:30',max_retries:3,retry_interval_hours:2,contact_list_id:null,employee_id:null,apply_to_leads:true}};
 let _wizardLists = [];
 let _wizardAgents = [];
+let _wizardBharatProfiles = null;
+let _wizardBharatError = '';
+let _wizardBharatLoading = false;
 
 async function renderCreateCampaign() {
   const lists = await api('/api/contact-lists');
@@ -968,6 +959,7 @@ function _renderWizard() {
   const agents = _wizardAgents;
   const steps = ['Campaign Info','Contacts','Voice Agent','Script & Logic','Schedule','Review'];
   const s = _wizard.step; const d = _wizard.data;
+  const profile = _wSelectedBharatProfile();
 
   const stepBar = steps.map((name,i) => `
     <div class="wizard-step ${i+1<s?'done':i+1===s?'active':''}" onclick="_wizardGoStep(${i+1})">
@@ -1082,15 +1074,28 @@ function _renderWizard() {
           ${d.bharatEnabled ? `
             <div class="flex flex-col sm:flex-row sm:items-end gap-3">
               <div class="flex-1">
-                <label for="wBharatVoice" class="block text-[12px] font-semibold mb-1">Telugu voice</label>
+                <label for="wBharatVoice" class="block text-[12px] font-semibold mb-1">Bharat voice profile</label>
                 <select id="wBharatVoice" class="select" onchange="_wChangeBharatVoice(this.value)">
-                  <option value="padmavathi" ${d.bharatVoice!=='venkatesh'?'selected':''}>Padmavathi · Female</option>
-                  <option value="venkatesh" ${d.bharatVoice==='venkatesh'?'selected':''}>Venkatesh · Male</option>
+                  ${_wizardBharatProfiles?.length ? _wizardBharatProfiles.map(voice => `
+                    <option value="${esc(voice.id)}" ${profile?.id===voice.id?'selected':''} ${!voice.available?'disabled':''}>${esc(voice.display_name)} · v${Number(voice.version)}${voice.is_default?' · Default':''}${!voice.available?' · Unavailable':''}</option>
+                  `).join('') : `
+                    <option value="padmavathi" ${d.bharatVoice!=='venkatesh'?'selected':''}>Padmavathi · Stock</option>
+                    <option value="venkatesh" ${d.bharatVoice==='venkatesh'?'selected':''}>Venkatesh · Stock</option>
+                  `}
                 </select>
               </div>
-              <button type="button" id="wBharatGenerate" class="btn-secondary" onclick="_wGenerateBharatGreeting()">Generate preview</button>
+              <button type="button" id="wBharatGenerate" class="btn-secondary" onclick="_wGenerateBharatGreeting()" ${_wizardBharatLoading || (_wizardBharatProfiles?.length && !profile)?'disabled':''}>Generate preview</button>
             </div>
+            <div class="flex items-center justify-between gap-2 text-[12px] text-on-surface-variant">
+              <span id="wBharatCatalogStatus" role="status">${esc(_wizardBharatLoading ? 'Loading saved voices…' : _wizardBharatError || (profile ? 'Uses the settings saved with this Bharat profile.' : 'No saved profiles available.'))}</span>
+              <button type="button" class="btn-ghost shrink-0" onclick="_wLoadBharatProfiles()" ${_wizardBharatLoading?'disabled':''}>Refresh voices</button>
+            </div>
+            ${profile ? `
+              <div class="text-[12px] text-on-surface-variant" id="wBharatProfileSettings">${esc(_wBharatSettings(profile))}</div>
+              ${profile.sample_ready ? `<audio class="w-full" controls preload="none" aria-label="Saved Bharat profile sample" src="/dashboard/api/bharat-profiles/${encodeURIComponent(profile.id)}/sample?version=${Number(profile.version)}"></audio>` : ''}
+            ` : ''}
             <div id="wBharatStatus" class="text-[12px] text-on-surface-variant" role="status" aria-live="polite">${d.bharatClip ? 'Preview ready. This audio will be saved with the campaign.' : ''}</div>
+            <button type="button" id="wBharatApprove" class="btn-secondary" onclick="_wApproveBharatGreeting()" ${!d.bharatClip || d.bharatApproved ? 'disabled' : ''}>${d.bharatApproved ? 'Greeting approved' : 'Approve greeting'}</button>
             <audio id="wBharatPreview" class="w-full" aria-label="Bharat Telugu greeting preview" controls preload="none" ${d.bharatClip ? `src="/dashboard/api/bharat-greetings/${Number(d.bharatClip)}/audio"` : 'hidden'}></audio>
           ` : ''}
         </div>
@@ -1153,7 +1158,7 @@ function _renderWizard() {
           ['Region', d.region||'—'],
           ['Contact List ID', d.contact_list_id||'(none selected)'],
           ['Agent ID', d.employee_id||'(none selected)'],
-          ...(d.bharatEnabled ? [['Greeting source', `Bharat Voice AI · ${d.bharatVoice==='venkatesh'?'Venkatesh':'Padmavathi'}`]] : []),
+          ...(d.bharatEnabled ? [['Greeting source', `Bharat Voice AI · ${d.bharatProfile ? `${d.bharatProfile.name} · v${d.bharatProfile.version}` : d.bharatVoice==='venkatesh'?'Venkatesh':'Padmavathi'}`]] : []),
           ...(d.bharatHandoff ? [['Call flow', 'Recorded greeting → press 1 → live AI']] : []),
           ['Calling Window', `${d.window_start||'09:30'} – ${d.window_end||'18:30'}`],
           ['Concurrency', d.concurrency||40],
@@ -1184,17 +1189,17 @@ function _renderWizard() {
         <button onclick="go('all-campaigns')" class="btn-ghost text-[12px]"><span class="material-symbols-outlined icon-sm">close</span> Cancel</button>
       </div>
 
-      <!-- Step Bar -->
+
       <div class="flex items-center mb-8 bg-panel rounded-2xl p-4 shadow-card">
         ${stepBar}
       </div>
 
-      <!-- Content -->
+
       <div class="bg-panel rounded-2xl shadow-card p-6 mb-5">
         ${content}
       </div>
 
-      <!-- Navigation -->
+
       <div class="flex justify-between">
         ${s>1 ? `<button onclick="_wizardPrev()" class="btn-ghost">← Back</button>` : '<div></div>'}
         ${s<6
@@ -1207,7 +1212,7 @@ function _renderWizard() {
 }
 
 function _wizardGoStep(step) {
-  if(step > _wizard.step) return; // can only go back
+  if(step > _wizard.step) return;
   _wCollect();
   _wizard.step = step;
   _renderWizard();
@@ -1255,15 +1260,53 @@ function _wSetGreetingSource(source) {
   _wizard.data.bharatEnabled = source === 'bharat' || source === 'bharat_handoff';
   _wizard.data.bharatHandoff = source === 'bharat_handoff';
   _renderWizard();
+  if(_wizard.data.bharatEnabled && _wizardBharatProfiles === null) _wLoadBharatProfiles();
 }
 
 function _wChangeBharatVoice(voice) {
+  _wCollect();
   _wizard.data.bharatVoice = voice;
   _wClearBharatPreview();
+  _renderWizard();
+}
+
+function _wSelectedBharatProfile() {
+  const available = (_wizardBharatProfiles || []).filter(profile => profile.available);
+  return available.find(profile => profile.id === _wizard.data.bharatVoice)
+    || available.find(profile => profile.is_default) || available[0];
+}
+
+function _wBharatSettings(profile) {
+  const {pace, pitch, volume} = profile.prosody;
+  const tone = {sweet_call:'Sweet and clear', deep_clear:'Deep and clear', original:'Original'}[profile.style.tone] || profile.style.tone;
+  return `${tone} · ${pace}× pace · ${pitch} st pitch · ${volume} dB volume`;
+}
+
+async function _wLoadBharatProfiles() {
+  if(_wizardBharatLoading) return;
+  _wCollect();
+  _wizardBharatLoading = true;
+  _renderWizard();
+  const result = await api('/api/bharat-profiles');
+  _wizardBharatLoading = false;
+  _wizardBharatError = Array.isArray(result) ? '' : (result.detail || result.error || 'Could not load saved Bharat voices.');
+  if(Array.isArray(result)) _wizardBharatProfiles = result;
+  if(route() !== 'create-campaign' || _wizard.step !== 4 || !_wizard.data.bharatEnabled) return;
+  _wCollect();
+  const selected = _wSelectedBharatProfile();
+  const saved = _wizard.data.bharatProfile;
+  if(_wizard.data.bharatClip && (saved?.id !== selected?.id || saved?.version !== selected?.version)) {
+    _wClearBharatPreview();
+  }
+  _renderWizard();
 }
 
 function _wClearBharatPreview() {
   _wizard.data.bharatClip = null;
+  _wizard.data.bharatProfile = null;
+  _wizard.data.bharatApproved = false;
+  const approve = $('wBharatApprove');
+  if(approve) { approve.disabled = true; approve.textContent = 'Approve greeting'; }
   const audio = $('wBharatPreview');
   if(audio) {
     audio.hidden = true;
@@ -1278,6 +1321,7 @@ async function _wGenerateBharatGreeting() {
   const data = _wizard.data;
   const text = data.greeting.trim();
   const voice = $('wBharatVoice').value;
+  const profile = _wSelectedBharatProfile();
   const status = $('wBharatStatus');
   const button = $('wBharatGenerate');
   if(!text || text.length > 600) {
@@ -1287,18 +1331,34 @@ async function _wGenerateBharatGreeting() {
   _wClearBharatPreview();
   button.disabled = true;
   status.textContent = 'Generating Telugu audio…';
-  const result = await api('/api/bharat-greetings', {method:'POST', body:JSON.stringify({text, voice})});
+  const voiceOptions = profile ? {profile_id:profile.id, profile_version:profile.version, model_version:profile.model_version} : {voice};
+  const result = await api('/api/bharat-greetings', {method:'POST', body:JSON.stringify({text, ...voiceOptions})});
   button.disabled = false;
-  if(!status.isConnected || $('wGreeting').value.trim() !== text || $('wBharatVoice').value !== voice) return;
+  if(!status.isConnected || $('wGreeting').value.trim() !== text || $('wBharatVoice').value !== voice || _wSelectedBharatProfile()?.version !== profile?.version) return;
   if(!result.id) {
     status.textContent = typeof result.detail === 'string' ? result.detail : (result.error || 'Could not generate the greeting.');
     return;
   }
   data.bharatClip = result.id;
+  data.bharatProfile = result.profile;
+  data.bharatApproved = Boolean(result.approved);
+  $('wBharatApprove').disabled = data.bharatApproved;
+  $('wBharatApprove').textContent = data.bharatApproved ? 'Greeting approved' : 'Approve greeting';
   const audio = $('wBharatPreview');
   audio.src = `/dashboard/api/bharat-greetings/${Number(result.id)}/audio`;
   audio.hidden = false;
-  status.textContent = `Preview ready · ${Math.round(result.duration_seconds)}s. This audio will be saved with the campaign.`;
+  status.textContent = `Preview ready · ${Math.round(result.duration_seconds)}s. Listen, then approve this greeting before continuing.`;
+}
+
+async function _wApproveBharatGreeting() {
+  const d = _wizard.data;
+  if(!d.bharatClip) return;
+  const clip = d.bharatClip;
+  const result = await api(`/api/bharat-greetings/${Number(clip)}/approve`, {method:'POST'});
+  if(d.bharatClip !== clip) return;
+  d.bharatApproved = Boolean(result.approved);
+  if($('wBharatApprove')) $('wBharatApprove').disabled = d.bharatApproved;
+  if($('wBharatStatus')) $('wBharatStatus').textContent = d.bharatApproved ? 'Greeting approved for this campaign.' : 'Could not approve this greeting.';
 }
 
 function _wBharatReady() {
@@ -1306,6 +1366,7 @@ function _wBharatReady() {
   if(!d.bharatEnabled) return true;
   if(!d.employee_id) { toast('Select a voice agent for this prerecorded campaign', false); return false; }
   if(!d.bharatClip) { toast('Generate a Bharat greeting before continuing', false); return false; }
+  if(!d.bharatApproved) { toast('Listen and approve the Bharat greeting before continuing', false); return false; }
   return true;
 }
 
@@ -1334,7 +1395,7 @@ async function _wizardSubmit() {
   if(!d.name.trim()) { toast('Campaign name required', false); return; }
   if(!_wBharatReady()) return;
   const isDraft = $('wSaveDraft')?.checked;
-  const {bharatEnabled, bharatHandoff, bharatClip, bharatVoice, ...campaign} = d;
+  const {bharatEnabled, bharatHandoff, bharatClip, bharatVoice, bharatProfile, bharatApproved, ...campaign} = d;
   const payload = {...campaign, status:'draft', apply_to_leads:true,
     bharat_greeting_id: bharatEnabled ? bharatClip : null, bharat_handoff: Boolean(bharatHandoff)};
   const submit = $('wSubmitButton');
@@ -1352,9 +1413,9 @@ async function _wizardSubmit() {
   if (r.id) await shareLink('c', r.id);
 }
 
-// ═══════════════════════════════════════════════════════════
-// AGENT STUDIO (Screen 3)
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _selectedAgent = null;
 let _playgroundHistory = [];
 
@@ -1378,7 +1439,7 @@ function _renderAgentStudio(agents) {
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
 
-        <!-- Agent List -->
+
         <div class="xl:col-span-1">
           <div class="bg-panel rounded-2xl shadow-card overflow-hidden">
             <div class="px-4 py-3 border-b border-surface-container-high text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">Agents (${agents.length})</div>
@@ -1397,7 +1458,7 @@ function _renderAgentStudio(agents) {
           </div>
         </div>
 
-        <!-- Agent Config -->
+
         <div class="md:col-span-1 xl:col-span-2 space-y-4">
           ${a ? `
             <div class="bg-panel rounded-2xl shadow-card p-5">
@@ -1492,7 +1553,7 @@ function _renderAgentStudio(agents) {
           ` : '<div class="bg-panel rounded-2xl shadow-card p-8 text-center text-on-surface-variant">Select an agent or create a new one</div>'}
         </div>
 
-        <!-- Playground -->
+
         <div class="xl:col-span-1">
           <div class="bg-panel rounded-2xl shadow-card flex flex-col" style="height:calc(100vh - 200px)">
             <div class="px-4 py-3 border-b border-surface-container-high">
@@ -1582,7 +1643,7 @@ function showCreateAgent(editEmp) {
 
   showModal(`
     <div class="bg-panel rounded-2xl shadow-modal w-[520px] max-w-[calc(100vw-32px)] max-h-[92vh] overflow-y-auto" style="scrollbar-width:thin">
-      <!-- Header -->
+
       <div class="sticky top-0 bg-panel z-10 px-6 pt-6 pb-4 border-b border-surface-container-high">
         <div class="flex items-center gap-3">
           <div class="w-10 h-10 rounded-xl bg-primary flex items-center justify-center">
@@ -1596,7 +1657,7 @@ function showCreateAgent(editEmp) {
       </div>
 
       <div class="px-6 py-5 space-y-5">
-        <!-- Section: Identity -->
+
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">badge</span> Identity
@@ -1617,7 +1678,7 @@ function showCreateAgent(editEmp) {
           </div>
         </div>
 
-        <!-- Section: Agent Mode -->
+
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">swap_horiz</span> Agent Mode
@@ -1646,13 +1707,13 @@ function showCreateAgent(editEmp) {
           </div>
         </div>
 
-        <!-- Section: Voice (hidden for recorded_audio mode) -->
+
         <div id="caVoiceSection" style="${agentMode==='recorded_audio'?'display:none':''}">
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">graphic_eq</span> Voice Configuration
           </div>
 
-          <!-- Gender Toggle -->
+
           <label class="text-[11px] font-semibold text-on-surface-variant mb-2 block">Voice Gender</label>
           <div class="flex gap-2 mb-3" id="caGenderWrap">
             <button type="button" onclick="document.querySelectorAll('#caGenderWrap button').forEach(b=>b.className='flex-1 py-2.5 rounded-xl border text-[13px] font-semibold transition-all cursor-pointer border-surface-container-high text-on-surface-variant hover:border-primary');this.className='flex-1 py-2.5 rounded-xl border text-[13px] font-semibold transition-all cursor-pointer border-primary bg-primary text-[#1a1206] shadow-sm'" data-gender="female"
@@ -1665,7 +1726,7 @@ function showCreateAgent(editEmp) {
             </button>
           </div>
 
-          <!-- Voice Tier -->
+
           <label class="text-[11px] font-semibold text-on-surface-variant mb-2 block">Voice Engine</label>
           <div class="grid grid-cols-3 gap-2 mb-3">
             <label class="relative cursor-pointer">
@@ -1694,7 +1755,7 @@ function showCreateAgent(editEmp) {
             </label>
           </div>
 
-          <!-- Speech Rate -->
+
           <div class="flex items-center justify-between mb-1">
             <label class="text-[11px] font-semibold text-on-surface-variant">Speech Rate</label>
             <span class="text-[11px] font-mono text-primary font-bold" id="caRateVal">${rateVal}x</span>
@@ -1706,16 +1767,16 @@ function showCreateAgent(editEmp) {
           </div>
         </div>
 
-        </div><!-- end caVoiceSection -->
+        </div>
 
-        <!-- Section: AI Personality (hidden for recorded_audio mode) -->
+
         <div id="caAISection" style="${agentMode==='recorded_audio'?'display:none':''}">
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">psychology</span> AI Personality
           </div>
 
-          <!-- Speaking Style Presets -->
+
           <label class="text-[11px] font-semibold text-on-surface-variant mb-2 block">Speaking Style</label>
           <div class="grid grid-cols-2 gap-2 mb-3" id="caStyleWrap">
             ${[
@@ -1737,7 +1798,7 @@ function showCreateAgent(editEmp) {
             `).join('')}
           </div>
 
-          <!-- Language Style -->
+
           <label class="text-[11px] font-semibold text-on-surface-variant mb-2 block">Language Style</label>
           <div class="grid grid-cols-3 gap-2 mb-3" id="caLangStyleWrap">
             ${[
@@ -1756,7 +1817,7 @@ function showCreateAgent(editEmp) {
             `).join('')}
           </div>
 
-          <!-- Temperature -->
+
           <div class="flex items-center justify-between mb-1">
             <label class="text-[11px] font-semibold text-on-surface-variant">Creativity (Temperature)</label>
             <span class="text-[11px] font-mono text-primary font-bold" id="caTempVal">${tempVal}</span>
@@ -1767,12 +1828,12 @@ function showCreateAgent(editEmp) {
             <span>Precise</span><span>Balanced</span><span>Creative</span>
           </div>
 
-          <!-- Greeting (AI mode only) -->
+
           <label class="text-[11px] font-semibold text-on-surface-variant mb-1 block">Opening Greeting</label>
           <input class="input mb-3" id="caGreeting" value="${esc(e.greeting||'')}" placeholder="Leave blank for auto-generated greeting"/>
         </div>
 
-        <!-- Section: System Prompt (AI mode only) -->
+
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">description</span> System Prompt
@@ -1786,9 +1847,9 @@ function showCreateAgent(editEmp) {
             <span class="text-[10px] text-on-surface-variant">Type a brief description and click to generate a full prompt</span>
           </div>
         </div>
-        </div><!-- end caAISection -->
+        </div>
 
-        <!-- Section: Audio Upload (always visible — required for recorded_audio, optional for AI) -->
+
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">audio_file</span>
@@ -1832,7 +1893,7 @@ function showCreateAgent(editEmp) {
           </div>
         </div>
 
-        <!-- Section: Calling Rules -->
+
         <div>
           <div class="text-[11px] font-bold text-primary uppercase tracking-wider mb-3 flex items-center gap-1.5">
             <span class="material-symbols-outlined text-[14px]">rule</span> Calling Rules
@@ -1865,7 +1926,7 @@ function showCreateAgent(editEmp) {
         </div>
       </div>
 
-      <!-- Footer -->
+
       <div class="sticky bottom-0 bg-panel border-t border-surface-container-high px-6 py-4 flex items-center gap-3">
         <button onclick="hideModal()" class="btn-ghost flex-1">Cancel</button>
         ${isEdit ? `
@@ -2085,9 +2146,9 @@ async function _quickTestCall(empId, btnEl) {
   btnEl.disabled = false;
 }
 
-// ═══════════════════════════════════════════════════════════
-// LIVE CALLS (Screen 4)
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _liveCallsRefresh = null;
 let _selectedCall = null;
 
@@ -2105,7 +2166,7 @@ async function _loadLiveCalls() {
   const statusDist = data.distribution || {};
   const totalLive = calls.filter(c=>c.status==='connected'||c.status==='dialing').length;
 
-  // Update header live count
+
   $('liveCount') && ($('liveCount').textContent = totalLive + ' Live');
 
   if(!_selectedCall && calls.length) _selectedCall = calls[0];
@@ -2172,7 +2233,7 @@ async function _loadLiveCalls() {
         </div>
       </div>
 
-      <!-- Status Tiles -->
+
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
         ${[
           {label:'Live Calls',val:totalLive,color:'text-tertiary',bg:'bg-tertiary/10',icon:'phone_in_talk'},
@@ -2191,7 +2252,7 @@ async function _loadLiveCalls() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- Call Cards -->
+
         <div class="lg:col-span-1">
           <div class="bg-panel rounded-2xl shadow-card overflow-hidden" style="max-height:calc(100vh-280px);overflow-y:auto">
             <div class="px-4 py-3 border-b border-surface-container-high text-[11px] font-semibold text-on-surface-variant uppercase tracking-wider">
@@ -2204,7 +2265,7 @@ async function _loadLiveCalls() {
           </div>
         </div>
 
-        <!-- Transcript + Controls -->
+
         <div class="lg:col-span-2 flex flex-col gap-4">
           ${selected ? `
             <div class="bg-panel border border-rule shadow-card">
@@ -2281,18 +2342,18 @@ async function stopAutocall() {
   toast('Auto-call stopped');
 }
 
-// ═══════════════════════════════════════════════════════════
-// CALL HISTORY
-// ═══════════════════════════════════════════════════════════
-async function renderCallHistory() {
+
+
+
+async function renderCallHistory(page = 1) {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading…</div>`;
-  const calls = await api('/api/calls');
+  const calls = await api(`/api/calls?page=${page}&page_size=50`);
   $('view').innerHTML = `
     <div class="max-w-6xl mx-auto">
       <div class="flex items-center justify-between mb-5">
         <div>
           <h1 class="text-xl font-bold">Call History</h1>
-          <p class="text-sm text-on-surface-variant">${calls.length||0} total calls</p>
+          <p class="text-sm text-on-surface-variant">Page ${page} · ${calls.length||0} calls</p>
         </div>
       </div>
       <div class="bg-panel rounded-2xl shadow-card overflow-hidden">
@@ -2317,8 +2378,8 @@ async function renderCallHistory() {
                     ? `<button onclick="playRecording('${c.recording}', ${c.id})" class="p-1 text-primary hover:bg-surface-container rounded" title="Play recording"><span class="material-symbols-outlined icon-sm">play_circle</span></button>`
                     : ''
                   }
-                  ${c.turns?.length
-                    ? `<button onclick="showTranscript(${c.id})" class="text-[11px] text-primary hover:underline">${c.turns.length} turns →</button>`
+                  ${c.turn_count
+                    ? `<button onclick="showTranscript(${c.id})" class="text-[11px] text-primary hover:underline">${c.turn_count} turns →</button>`
                     : '<span class="text-on-surface-variant text-[11px]">—</span>'
                   }
                   </div>
@@ -2331,6 +2392,7 @@ async function renderCallHistory() {
       </div>
     </div>
   `;
+  $('view').insertAdjacentHTML('beforeend', `<div class="max-w-6xl mx-auto flex justify-between mt-4"><button class="btn-secondary" ${page <= 1 ? 'disabled' : ''} onclick="renderCallHistory(${page - 1})">Previous</button><button class="btn-secondary" ${calls.length < 50 ? 'disabled' : ''} onclick="renderCallHistory(${page + 1})">Next</button></div>`);
   _callsData = calls;
 }
 
@@ -2348,8 +2410,8 @@ function playRecording(url, callId) {
   `);
 }
 
-function showTranscript(id) {
-  const call = _callsData.find(c => c.id === id); if(!call) return;
+async function showTranscript(id) {
+  const call = await api(`/api/calls/${id}`); if(!call || !call.id) { toast('Could not load this call', false); return; }
   const turns = call.turns||[];
   showModal(`
     <div class="bg-panel rounded-2xl p-5 w-[500px] max-w-[calc(100vw-32px)] max-h-[70vh] overflow-y-auto shadow-modal">
@@ -2357,6 +2419,7 @@ function showTranscript(id) {
         <div>
           <h3 class="font-bold">Call Transcript</h3>
           <p class="text-[12px] text-on-surface-variant">${esc(call.name||'—')} · ${esc(call.phone||'—')}</p>
+          ${call.bharat_profile ? `<p class="text-[12px] text-on-surface-variant">Bharat greeting · ${esc(call.bharat_profile.name)} v${Number(call.bharat_profile.version)}</p>` : ''}
         </div>
         <button onclick="hideModal()" class="p-1 hover:bg-surface-container-low rounded-lg"><span class="material-symbols-outlined">close</span></button>
       </div>
@@ -2377,9 +2440,9 @@ function showTranscript(id) {
   `);
 }
 
-// ═══════════════════════════════════════════════════════════
-// CONTACT LISTS
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderContactLists() {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading…</div>`;
   const lists = await api('/api/contact-lists');
@@ -2507,9 +2570,9 @@ async function addContact() {
   toast('Contact added!'); hideModal(); renderContactLists();
 }
 
-// ═══════════════════════════════════════════════════════════
-// APPOINTMENTS
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderAppointments() {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading…</div>`;
   const appts = await api('/api/appointments');
@@ -2610,9 +2673,9 @@ async function createAppt() {
   else toast('Error', false);
 }
 
-// ═══════════════════════════════════════════════════════════
-// SETTINGS
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderSettings() {
   const settings = await api('/api/settings');
   const integrations = await api('/api/integrations');
@@ -2672,9 +2735,9 @@ async function saveSettings() {
   toast(r.ok ? 'Settings saved' : (r.error||'Error'), !!r.ok);
 }
 
-// ═══════════════════════════════════════════════════════════
-// TEAM
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function renderTeam() {
   const team = await api('/api/team');
   $('view').innerHTML = `
@@ -2743,9 +2806,9 @@ async function addMember() {
   else toast('Error', false);
 }
 
-// ═══════════════════════════════════════════════════════════
-// EMPLOYEES (Screen: single call + excel campaign)
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _cachedEmployees = [];
 
 function _tierLabel(tier) { return {standard:'Standard · Fastest', premium:'Premium · Smartest', voice_clone:'Voice Clone'}[tier||'standard'] || 'Standard · Fastest'; }
@@ -2789,7 +2852,7 @@ async function renderEmployees() {
             const tierLabel = _tierLabel(emp.voice_tier);
             return `
             <div class="bg-panel rounded-2xl border border-surface-container-high shadow-card hover:border-primary hover:shadow-hover transition-all flex flex-col">
-              <!-- Card Header -->
+
               <div class="p-5 flex items-start justify-between border-b border-surface-container-high">
                 <div class="flex items-center gap-3">
                   <div class="w-11 h-11 rounded-xl bg-primary flex items-center justify-center shadow-sm">
@@ -2811,7 +2874,7 @@ async function renderEmployees() {
                 </div>
               </div>
 
-              <!-- Voice Config Tags -->
+
               <div class="px-5 py-3 flex flex-wrap gap-1.5 border-b border-surface-container-high">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-surface-container text-[10px] font-semibold text-on-surface-variant">
                   <span class="material-symbols-outlined text-[12px]">${genderIcon}</span> ${genderLabel}
@@ -2827,13 +2890,13 @@ async function renderEmployees() {
                 </span>
               </div>
 
-              <!-- Greeting -->
+
               <div class="px-5 py-3 border-b border-surface-container-high text-[11px] text-on-surface-variant">
                 <div class="font-semibold uppercase tracking-wider text-[10px] mb-0.5">Opening greeting</div>
                 <div class="text-on-surface line-clamp-2">${emp.greeting ? esc(emp.greeting) : 'Auto-generated by the agent'}</div>
               </div>
 
-              <!-- Stats -->
+
               <div class="px-5 py-3 grid grid-cols-3 gap-2 text-center border-b border-surface-container-high">
                 <div>
                   <div class="text-[13px] font-bold text-primary">${emp.max_concurrency}</div>
@@ -2849,7 +2912,7 @@ async function renderEmployees() {
                 </div>
               </div>
 
-              <!-- Action Buttons -->
+
               <div class="p-4 mt-auto space-y-2">
                 <div class="flex gap-2">
                   <button onclick="_quickTestCall(${emp.id}, this)"
@@ -2874,9 +2937,9 @@ async function renderEmployees() {
   `;
 }
 
-// ═══════════════════════════════════════════════════════════
-// PHONE UI & INTERACTIVE WEB DIALER
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _activePhoneCall = null;
 let _phoneTimerInterval = null;
 let _phoneTranscriptInterval = null;
@@ -3023,7 +3086,7 @@ async function _startPhoneCall() {
     startTime: Date.now(),
   };
 
-  // Switch to in-call view inside phone
+
   $('phoneDialerState')?.classList.add('hidden');
   const inCall = $('phoneInCallState');
   if (inCall) {
@@ -3035,10 +3098,10 @@ async function _startPhoneCall() {
     $('pInCallTranscript').innerHTML = `<div class="text-center text-[11px] text-slate-400 py-4">Connecting audio stream...</div>`;
   }
 
-  // Notch pulse
+
   $('notchIndicator')?.classList.remove('hidden');
 
-  // Start in-call timer
+
   let secs = 0;
   if (_phoneTimerInterval) clearInterval(_phoneTimerInterval);
   _phoneTimerInterval = setInterval(() => {
@@ -3049,7 +3112,7 @@ async function _startPhoneCall() {
     if (timerEl) timerEl.textContent = `${m}:${s}`;
   }, 1000);
 
-  // Poll transcript and call status
+
   if (_phoneTranscriptInterval) clearInterval(_phoneTranscriptInterval);
   _phoneTranscriptInterval = setInterval(async () => {
     if (!_activePhoneCall) return;
@@ -3136,17 +3199,17 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
 
   return `
     <div class="phone-case mx-auto">
-      <!-- Dynamic Island / Speaker Notch -->
+
       <div class="phone-notch">
         <div class="w-2.5 h-2.5 rounded-full bg-slate-800 border border-slate-700/80"></div>
         <div class="w-12 h-1 rounded-full bg-slate-800"></div>
         <div id="notchIndicator" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse hidden"></div>
       </div>
 
-      <!-- Smartphone OLED Display -->
+
       <div class="phone-screen p-4 text-slate-100 flex flex-col justify-between select-none">
-        
-        <!-- Status Bar -->
+
+
         <div class="flex items-center justify-between text-[11px] text-slate-400 font-semibold px-2 mb-1.5">
           <span>${timeStr}</span>
           <div class="flex items-center gap-1.5 text-[12px]">
@@ -3156,10 +3219,10 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
           </div>
         </div>
 
-        <!-- ════════ DIALER VIEW (STATE A) ════════ -->
+
         <div id="phoneDialerState" class="flex-1 flex flex-col justify-between">
-          
-          <!-- Agent Card & Mode Switch -->
+
+
           <div class="bg-slate-900/90 rounded-2xl p-2.5 border border-slate-800 shadow-inner">
             <div class="flex items-center justify-between mb-1">
               <span class="text-[9.5px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
@@ -3182,7 +3245,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
           </div>
 
-          <!-- Phone Number & Contact Input -->
+
           <div class="text-center py-1">
             <input id="pName" placeholder="Recipient Name (Optional)" value="${esc(prefillName)}"
               class="text-center bg-transparent text-slate-400 text-[11.5px] focus:outline-none focus:text-slate-200 placeholder:text-slate-600 w-full mb-0.5"/>
@@ -3195,7 +3258,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
           </div>
 
-          <!-- Dial Pad Grid (3x4) with DTMF audio -->
+
           <div class="grid grid-cols-3 gap-y-2 gap-x-4 place-items-center px-3 my-0.5">
             <button type="button" onclick="_phonePress('1', 697, 1209)" class="dial-btn"><span class="digit">1</span><span class="sub">&nbsp;</span></button>
             <button type="button" onclick="_phonePress('2', 697, 1336)" class="dial-btn"><span class="digit">2</span><span class="sub">ABC</span></button>
@@ -3214,7 +3277,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             <button type="button" onclick="_phonePress('#', 941, 1477)" class="dial-btn"><span class="digit">#</span><span class="sub">&nbsp;</span></button>
           </div>
 
-          <!-- Predefined Opening Ask Drawer -->
+
           <div class="px-1 mt-1">
             <div class="flex items-center justify-between text-[10px] text-slate-400 mb-1 px-1">
               <span class="font-semibold uppercase tracking-wider">Opening Ask</span>
@@ -3227,13 +3290,13 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
               </div>
             </div>
 
-            <!-- Greeting Preview Pill -->
+
             <div id="pGreetingPreview" onclick="_toggleCustomGreeting()" class="bg-slate-900/80 text-slate-300 text-[10.5px] p-2 rounded-xl border border-slate-800 truncate cursor-pointer hover:border-slate-700 transition-colors">
               ${esc(defaultGreeting)}
             </div>
             <input type="hidden" id="pGreetingVal" value="${esc(defaultGreeting)}"/>
 
-            <!-- Hidden Custom Greeting Drawer -->
+
             <div id="pCustomGreetingBox" class="hidden mt-1.5 bg-slate-900 p-2 rounded-xl border border-slate-700 shadow-lg">
               <textarea id="pCustomGreetingText" rows="2" class="w-full bg-slate-950 text-slate-200 text-[11px] p-1.5 rounded-lg border border-slate-800 focus:outline-none focus:border-emerald-500 leading-snug" placeholder="Custom opening greeting or question..."></textarea>
               <div class="flex justify-end gap-1.5 mt-1">
@@ -3243,7 +3306,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
           </div>
 
-          <!-- Big Action Button (Green Call Button) -->
+
           <div class="flex items-center justify-center pt-2">
             <button id="pCallBtn" type="button" onclick="_startPhoneCall()" class="w-15 h-15 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-90 text-white shadow-lg flex items-center justify-center transition-all">
               <span class="material-symbols-outlined" style="font-size:32px">call</span>
@@ -3251,10 +3314,10 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
           </div>
         </div>
 
-        <!-- ════════ IN-CALL VIEW (STATE B) ════════ -->
+
         <div id="phoneInCallState" class="hidden flex-1 flex flex-col justify-between py-1">
-          
-          <!-- Top: Callee Info & Live Timer -->
+
+
           <div class="text-center pt-2">
             <div class="w-14 h-14 rounded-full bg-good mx-auto flex items-center justify-center shadow-lg relative mb-2">
               <span class="material-symbols-outlined text-white text-[28px]">person</span>
@@ -3262,7 +3325,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
             <div id="pInCallName" class="text-[16px] font-bold text-white">Caller</div>
             <div id="pInCallPhone" class="text-[12px] text-slate-400 font-mono">+91 00000 00000</div>
-            
+
             <div class="flex items-center justify-center gap-2 mt-2">
               <div class="eq-container">
                 <div class="eq-bar"></div>
@@ -3276,7 +3339,7 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
           </div>
 
-          <!-- Center: Real-Time Rolling Transcript Preview -->
+
           <div class="flex-1 my-3 bg-slate-950/80 rounded-2xl p-2.5 border border-slate-800 overflow-hidden flex flex-col">
             <div class="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-1.5 flex items-center justify-between">
               <span>Live Conversation</span>
@@ -3287,9 +3350,9 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
             </div>
           </div>
 
-          <!-- Bottom: In-Call Action Bar (Book, Transfer, Hangup) -->
+
           <div class="grid grid-cols-3 gap-3 place-items-center px-4 pt-1">
-            <!-- Book Appointment -->
+
             <button type="button" onclick="_inCallBook()" title="Book Appointment" class="flex flex-col items-center gap-1 text-slate-300 hover:text-white transition-colors">
               <div class="w-11 h-11 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center active:scale-90 transition-all border border-slate-700">
                 <span class="material-symbols-outlined text-[20px] text-emerald-400">calendar_month</span>
@@ -3297,12 +3360,12 @@ function buildPhoneMarkup({ selectedEmpId = null, prefillPhone = '', prefillName
               <span class="text-[9.5px]">Book</span>
             </button>
 
-            <!-- End Call (Big Red) -->
+
             <button type="button" onclick="_inCallHangup()" title="End Call" class="w-14 h-14 rounded-full bg-rose-600 hover:bg-rose-500 active:scale-90 text-white shadow-lg flex items-center justify-center transition-all">
               <span class="material-symbols-outlined text-[28px]">call_end</span>
             </button>
 
-            <!-- Transfer -->
+
             <button type="button" onclick="_inCallTransfer()" title="Transfer to Desk" class="flex flex-col items-center gap-1 text-slate-300 hover:text-white transition-colors">
               <div class="w-11 h-11 rounded-full bg-slate-800 hover:bg-slate-700 flex items-center justify-center active:scale-90 transition-all border border-slate-700">
                 <span class="material-symbols-outlined text-[20px] text-amber-400">transfer_within_a_station</span>
@@ -3334,7 +3397,7 @@ function showSingleCallModal(employeeId, employeeName) {
   openPhoneDialer(employeeId, employeeName);
 }
 
-// Full page view for #dialer route
+
 async function renderPhoneDialerView() {
   $('view').innerHTML = `<div class="text-center py-16 text-on-surface-variant">Loading phone dialer…</div>`;
   const [employees, calls, leads] = await Promise.all([
@@ -3361,16 +3424,16 @@ async function renderPhoneDialerView() {
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        
-        <!-- Left Column: The Interactive Smartphone (5 Cols) -->
+
+
         <div class="lg:col-span-5 flex justify-center sticky top-20">
           ${buildPhoneMarkup({ selectedEmpId: employees[0]?.id || 1 })}
         </div>
 
-        <!-- Right Column: Quick Dials, Recent Calls & Lead Contacts (7 Cols) -->
+
         <div class="lg:col-span-7 space-y-5">
-          
-          <!-- Quick Call Presets / Demo Numbers -->
+
+
           <div class="bg-panel rounded-2xl p-5 border border-surface-container-high shadow-card">
             <h3 class="text-[14px] font-bold text-on-surface mb-2 flex items-center gap-2">
               <span class="material-symbols-outlined text-primary text-[18px]">quickreply</span> Quick Dials & Presets
@@ -3387,7 +3450,7 @@ async function renderPhoneDialerView() {
             </div>
           </div>
 
-          <!-- Recent Outbound Calls with 1-Click Redial -->
+
           <div class="bg-panel rounded-2xl border border-surface-container-high shadow-card overflow-hidden">
             <div class="px-5 py-3.5 border-b border-surface-container-high flex items-center justify-between">
               <h3 class="text-[14px] font-bold text-on-surface flex items-center gap-2">
@@ -3566,9 +3629,9 @@ async function doExcelCampaign(employeeId) {
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// GLOBAL SEARCH
-// ═══════════════════════════════════════════════════════════
+
+
+
 async function runSearch(q) {
   if(!q.trim()) { $('searchBox').classList.add('hidden'); return; }
   const data = await api('/api/search?q='+encodeURIComponent(q));
@@ -3582,9 +3645,9 @@ async function runSearch(q) {
   sb.classList.remove('hidden');
 }
 
-// ═══════════════════════════════════════════════════════════
-// LIVE COUNT UPDATER
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _liveCountTimer = null;
 async function updateLiveCount() {
   try {
@@ -3594,9 +3657,9 @@ async function updateLiveCount() {
   } catch(e) {}
 }
 
-// ═══════════════════════════════════════════════════════════
-// ROUTER
-// ═══════════════════════════════════════════════════════════
+
+
+
 let _currentView = null;
 
 async function navigate() {
@@ -3604,7 +3667,7 @@ async function navigate() {
   if(_currentView === r) return;
   _currentView = r;
 
-  // Stop live calls refresh if leaving that view
+
   if(r !== 'live-calls' && _liveCallsRefresh) {
     clearInterval(_liveCallsRefresh);
     _liveCallsRefresh = null;
@@ -3630,17 +3693,17 @@ async function navigate() {
   }
 }
 
-// ═══════════════════════════════════════════════════════════
-// INIT
-// ═══════════════════════════════════════════════════════════
+
+
+
 document.addEventListener('DOMContentLoaded', () => {
   buildNav();
   navigate();
   window.addEventListener('hashchange', () => { _currentView = null; navigate(); });
-  // Force correct view on direct hash navigation (e.g. link from another page)
+
   if (location.hash && location.hash !== '#dashboard') { _currentView = null; navigate(); }
 
-  // Global search
+
   const gs = $('globalSearch');
   if(gs) {
     gs.addEventListener('input', e => runSearch(e.target.value));
@@ -3649,10 +3712,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Live count every 10s
+
   _liveCountTimer = setInterval(updateLiveCount, 10000);
 
-  // Keyboard shortcut
+
   document.addEventListener('keydown', e => {
     if((e.metaKey||e.ctrlKey) && e.key==='k') {
       e.preventDefault();

@@ -1,9 +1,21 @@
 from datetime import datetime, time
 from enum import StrEnum
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, LargeBinary, String, Text, Time
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy.sql import func
 
 from app.db import Base
 
@@ -94,7 +106,7 @@ class AIEmployee(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, default=3)
     retry_delay_minutes: Mapped[int] = mapped_column(Integer, default=30)
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
-    # The ExoPhone this agent calls from and answers on. Unique across all tenants.
+
     phone_number: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
@@ -134,7 +146,7 @@ class Call(Base):
     connected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     billed_seconds: Mapped[int] = mapped_column(Integer, default=0)
-    recording_file: Mapped[str | None] = mapped_column(String(100), nullable=True)  # WAV in VA_RECORDINGS_DIR
+    recording_file: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     turns: Mapped[list["CallTurn"]] = relationship(back_populates="call", order_by="CallTurn.id")
 
@@ -144,7 +156,7 @@ class CallTurn(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     call_id: Mapped[int] = mapped_column(ForeignKey("calls.id"), index=True)
-    role: Mapped[str] = mapped_column(String(10))  # "agent" | "caller"
+    role: Mapped[str] = mapped_column(String(10))
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
@@ -157,7 +169,7 @@ class LedgerEntry(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
     kind: Mapped[LedgerKind] = mapped_column(Enum(LedgerKind))
-    # Integer paise (1 credit = 100 paise). Never store money as float.
+
     amount_paise: Mapped[int] = mapped_column(BigInteger)
     call_id: Mapped[int | None] = mapped_column(ForeignKey("calls.id"), nullable=True)
     note: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -218,6 +230,20 @@ class BharatGreeting(Base):
     text: Mapped[str] = mapped_column(Text)
     voice: Mapped[str] = mapped_column(String(24))
     pcm: Mapped[bytes] = mapped_column(LargeBinary)
+    locale: Mapped[str] = mapped_column(String(20), default="te-IN", server_default="te-IN")
+    model_version: Mapped[str] = mapped_column(String(300), default="legacy", server_default="legacy")
+    profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    profile_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    profile_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    cache_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    __table_args__ = (UniqueConstraint("tenant_id", "cache_key", name="uq_bharat_greeting_cache"),)
+
+    @property
+    def profile_reference(self) -> dict | None:
+        if self.profile_id is None:
+            return None
+        return {"id": self.profile_id, "name": self.profile_name, "version": self.profile_version}
 
 
 class Appointment(Base):
@@ -233,7 +259,9 @@ class Appointment(Base):
     phone: Mapped[str] = mapped_column(String(20), default="")
     scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     notes: Mapped[str] = mapped_column(Text, default="")
-    status: Mapped[AppointmentStatus] = mapped_column(Enum(AppointmentStatus), default=AppointmentStatus.SCHEDULED)
+    status: Mapped[AppointmentStatus] = mapped_column(
+        Enum(AppointmentStatus), default=AppointmentStatus.SCHEDULED
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 
@@ -310,4 +338,38 @@ class TenantUser(Base):
     password_hash: Mapped[str] = mapped_column(String(300))
     role: Mapped[str] = mapped_column(String(40), default="admin")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class DialQueueState(Base):
+    __tablename__ = "dial_queue_states"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    total_dialed: Mapped[int] = mapped_column(Integer, default=0)
+    waiting: Mapped[str] = mapped_column(String(300), default="")
+
+
+class DialJob(Base):
+    __tablename__ = "dial_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    lead_id: Mapped[int] = mapped_column(ForeignKey("leads.id"), unique=True)
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id"), unique=True)
+    state: Mapped[str] = mapped_column(String(20), index=True)
+    token: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, index=True)
+    error: Mapped[str] = mapped_column(String(100), default="")
+
+
+class CallSecondaryTranscript(Base):
+    __tablename__ = "call_secondary_transcripts"
+
+    call_id: Mapped[int] = mapped_column(ForeignKey("calls.id"), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    locale: Mapped[str] = mapped_column(String(20), default="")
+    model_version: Mapped[str] = mapped_column(String(300), default="bharat-faster-whisper")
+    status: Mapped[str] = mapped_column(String(40), default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)

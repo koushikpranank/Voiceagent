@@ -18,20 +18,19 @@ from app.streaming import factory, realtime_session
 from app.streaming.recorded import RecordedAudioSession
 from app.streaming.yes_no import wav_bytes
 
-
 GREETING = "నమస్కారం! అవును అయితే ఒకటి నొక్కండి."
 PCM = (3000).to_bytes(2, "little", signed=True) * 1600
 
 
 def login(client):
-    response = client.post("/dashboard/api/auth/login", json={"email": "admin@suma.ai", "password": "suma2026"})
+    response = client.post(
+        "/dashboard/api/auth/login", json={"email": "admin@suma.ai", "password": "suma2026"}
+    )
     return response.raise_for_status().json()["user"]["tenant_id"]
 
 
 def campaign_payload(client, monkeypatch, tenant_id, clip_id):
-    from app import dashboard
-
-    monkeypatch.setitem(dashboard._auto_call_active, tenant_id, True)  # dispatch synchronously below
+    assert client.post(f"/dashboard/api/bharat-greetings/{clip_id}/approve").json()["approved"]
     employee_id = client.post("/dashboard/api/employees", json={"name": "Prerendered Telugu"}).json()["id"]
     with SessionLocal() as db:
         db.get(Tenant, tenant_id).api_key_hash = hash_key("test-key")
@@ -39,12 +38,20 @@ def campaign_payload(client, monkeypatch, tenant_id, clip_id):
         db.add(LedgerEntry(tenant_id=tenant_id, kind=LedgerKind.TOPUP, amount_paise=1000))
         db.commit()
     list_id = client.post("/dashboard/api/contact-lists", json={"name": "Mock contacts"}).json()["id"]
-    leads = client.post(f"/dashboard/api/contact-lists/{list_id}/leads", json={
-        "leads": [{"name": "Mock Telugu Caller", "phone": "+910000000001"}],
-    }).json()
+    leads = client.post(
+        f"/dashboard/api/contact-lists/{list_id}/leads",
+        json={
+            "leads": [{"name": "Mock Telugu Caller", "phone": "+910000000001"}],
+        },
+    ).json()
     assert leads["added"] == 1
-    return {"name": "Bharat demo", "employee_id": employee_id, "contact_list_id": list_id,
-            "greeting": GREETING, "bharat_greeting_id": clip_id}
+    return {
+        "name": "Bharat demo",
+        "employee_id": employee_id,
+        "contact_list_id": list_id,
+        "greeting": GREETING,
+        "bharat_greeting_id": clip_id,
+    }
 
 
 def dial_campaign(client, campaign_id):
@@ -68,24 +75,51 @@ def test_bharat_campaign_plays_saved_audio_and_persists_keypad_outcome(client, m
         assert request.url.path == "/v1/tts/standard"
         assert request.headers["Authorization"] == "Bearer test-operator"
         assert json.loads(request.content) == {
-            "text": GREETING, "voice": "padmavathi", "language_code": "te-IN", "mood": "off",
+            "text": GREETING,
+            "voice": "padmavathi",
+            "language_code": "te-IN",
+            "mood": "off",
+            "delivery": "natural",
         }
-        return httpx.Response(200, content=wav_bytes(PCM), headers={"X-Standard-Voice": "padmavathi"})
+        return httpx.Response(
+            200,
+            content=wav_bytes(PCM),
+            headers={"X-Standard-Voice": "padmavathi", "X-Model-Version": "test-v1"},
+        )
 
     def unexpected_model(*args, **kwargs):
         pytest.fail("Recorded campaign must not start live speech providers")
 
-    monkeypatch.setattr(bharat, "get_settings", lambda: SimpleNamespace(
-        bharat_url="http://bharat.local", bharat_api_key="test-operator",
-    ))
-    monkeypatch.setattr(bharat.httpx, "AsyncClient", lambda **kwargs: original_client(
-        transport=httpx.MockTransport(synthesize), **kwargs,
-    ))
+    monkeypatch.setattr(
+        bharat,
+        "get_settings",
+        lambda: SimpleNamespace(
+            bharat_url="http://bharat.local",
+            bharat_api_key="test-operator",
+        ),
+    )
+    monkeypatch.setattr(
+        bharat.httpx,
+        "AsyncClient",
+        lambda **kwargs: original_client(
+            transport=httpx.MockTransport(synthesize),
+            **kwargs,
+        ),
+    )
     monkeypatch.setattr(factory, "use_realtime", unexpected_model)
     tenant_id = login(client)
-    clip_id = client.post("/dashboard/api/bharat-greetings", json={
-        "text": GREETING, "voice": "padmavathi",
-    }).raise_for_status().json()["id"]
+    clip_id = (
+        client.post(
+            "/dashboard/api/bharat-greetings",
+            json={
+                "text": GREETING,
+                "voice": "padmavathi",
+                "model_version": "test-v1",
+            },
+        )
+        .raise_for_status()
+        .json()["id"]
+    )
     assert client.get(f"/dashboard/api/bharat-greetings/{clip_id}/audio").content == wav_bytes(PCM)
 
     campaign = campaign_payload(client, monkeypatch, tenant_id, clip_id)
@@ -106,28 +140,40 @@ def test_bharat_campaign_plays_saved_audio_and_persists_keypad_outcome(client, m
                 ws.receive_json()
         assert closed.value.code == 1000
 
-    history = client.get("/dashboard/api/calls").json()[0]
+    from app.services.postcall import drain
+
+    drain()
+    history = client.get(f"/dashboard/api/calls/{client.get('/dashboard/api/calls').json()[0]['id']}").json()
     assert (history["status"], history["outcome"]) == ("completed", "said_yes")
-    assert history["turns"] == [{"role": "agent", "text": GREETING}, {"role": "caller", "text": "(pressed 1: yes)"}]
+    assert history["turns"] == [
+        {"role": "agent", "text": GREETING},
+        {"role": "caller", "text": "(pressed 1: yes)"},
+    ]
     assert len(requests) == 1
 
 
 def test_bharat_audio_preview_is_tenant_scoped(client, monkeypatch):
-    async def synthesize(text, voice):
+    async def synthesize(text, voice, locale="te-IN", model_version=""):
         return PCM
 
     monkeypatch.setattr(bharat, "synthesize_greeting", synthesize)
     login(client)
-    clip = client.post("/dashboard/api/bharat-greetings", json={"text": GREETING, "voice": "venkatesh"}).json()
-    added = client.post("/dashboard/api/tenants", json={"name": "Another tenant", "email": "other@example.test", "password": "test-only"})
+    clip = client.post(
+        "/dashboard/api/bharat-greetings",
+        json={"text": GREETING, "voice": "venkatesh", "model_version": "test-v1"},
+    ).json()
+    added = client.post(
+        "/dashboard/api/tenants",
+        json={"name": "Another tenant", "email": "other@example.test", "password": "test-only"},
+    )
     assert added.raise_for_status().json()["tenant_id"]
-    client.post("/dashboard/api/auth/login", json={"email": "other@example.test", "password": "test-only"}).raise_for_status()
+    client.post(
+        "/dashboard/api/auth/login", json={"email": "other@example.test", "password": "test-only"}
+    ).raise_for_status()
     assert client.get(f"/dashboard/api/bharat-greetings/{clip['id']}/audio").status_code == 404
 
 
 class MockLiveSocket:
-    """Respond using either provider's actual WebSocket event format, without a network connection."""
-
     caller_text = "నాకు డెమో బుక్ చేయండి."
     opening_text = "ధన్యవాదాలు. మీకు ఎలా సహాయపడగలను?"
     booked_text = "మీ డెమో బుక్ అయింది."
@@ -158,9 +204,16 @@ class MockLiveSocket:
                 self.heard_audio = True
                 self.events.put_nowait({"serverContent": {"inputTranscription": {"text": self.caller_text}}})
                 self._speech(self.booked_text, "booking", complete=False)
-                self.events.put_nowait({"toolCall": {"functionCalls": [
-                    {"id": "book", "name": "book_appointment", "args": {}}, {"id": "end", "name": "end_call"},
-                ]}})
+                self.events.put_nowait(
+                    {
+                        "toolCall": {
+                            "functionCalls": [
+                                {"id": "book", "name": "book_appointment", "args": {}},
+                                {"id": "end", "name": "end_call"},
+                            ]
+                        }
+                    }
+                )
                 self.events.put_nowait({"serverContent": {"turnComplete": True}})
         elif message.get("type") == "session.update":
             self.instructions = message["session"]["instructions"]
@@ -170,25 +223,52 @@ class MockLiveSocket:
             self._speech(self.opening_text, "opening")
         elif message.get("type") == "input_audio_buffer.append" and not self.heard_audio:
             self.heard_audio = True
-            self.events.put_nowait({"type": "conversation.item.input_audio_transcription.completed",
-                                    "item_id": "caller", "transcript": self.caller_text})
+            self.events.put_nowait(
+                {
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "item_id": "caller",
+                    "transcript": self.caller_text,
+                }
+            )
             self._speech(self.booked_text, "booking")
-            self.events.put_nowait({"type": "response.done", "response": {"status": "completed", "output": [
-                {"type": "message"}, {"type": "function_call", "call_id": "book", "name": "book_appointment"},
-                {"type": "function_call", "call_id": "end", "name": "end_call"},
-            ]}})
+            self.events.put_nowait(
+                {
+                    "type": "response.done",
+                    "response": {
+                        "status": "completed",
+                        "output": [
+                            {"type": "message"},
+                            {"type": "function_call", "call_id": "book", "name": "book_appointment"},
+                            {"type": "function_call", "call_id": "end", "name": "end_call"},
+                        ],
+                    },
+                }
+            )
 
     def _speech(self, text, item, *, complete=True):
         if self.engine == "gemini":
             pcm = (4500).to_bytes(2, "little", signed=True) * 2400
-            self.events.put_nowait({"serverContent": {"outputTranscription": {"text": text},
-                "modelTurn": {"parts": [{"inlineData": {"data": base64.b64encode(pcm).decode()}}]},
-                "turnComplete": complete}})
+            self.events.put_nowait(
+                {
+                    "serverContent": {
+                        "outputTranscription": {"text": text},
+                        "modelTurn": {"parts": [{"inlineData": {"data": base64.b64encode(pcm).decode()}}]},
+                        "turnComplete": complete,
+                    }
+                }
+            )
         else:
             pcm = (4500).to_bytes(2, "little", signed=True) * 800
-            self.events.put_nowait({"type": "response.output_audio.delta", "item_id": item,
-                                    "delta": base64.b64encode(realtime_session.pcm_to_ulaw(pcm)).decode()})
-            self.events.put_nowait({"type": "response.output_audio_transcript.done", "item_id": item, "transcript": text})
+            self.events.put_nowait(
+                {
+                    "type": "response.output_audio.delta",
+                    "item_id": item,
+                    "delta": base64.b64encode(realtime_session.pcm_to_ulaw(pcm)).decode(),
+                }
+            )
+            self.events.put_nowait(
+                {"type": "response.output_audio_transcript.done", "item_id": item, "transcript": text}
+            )
 
 
 class GeminiClosesAfterSetup(MockLiveSocket):
@@ -198,25 +278,36 @@ class GeminiClosesAfterSetup(MockLiveSocket):
         return await super().__anext__()
 
     def _speech(self, text, item, *, complete=True):
-        pass  # the connection closes before the opening audio arrives
+        pass
 
 
-@pytest.mark.parametrize("primary,digit,broken,attempts,outcome", [
-    ("openai", "1", (), ["openai"], "appointment_booked"),
-    ("gemini", "1", (), ["gemini"], "appointment_booked"),
-    ("gemini", "1", ("gemini",), ["gemini", "openai"], "appointment_booked"),
-    ("gemini", "1", ("gemini_after_setup",), ["gemini", "openai"], "appointment_booked"),
-    ("gemini", "2", (), [], "said_no"),
-    ("gemini", None, (), [], "no_reply"),
-    ("gemini", "1", ("gemini", "openai"), ["gemini", "openai"], "live_unavailable"),
-])
-def test_bharat_handoff_on_the_same_phone_stream(client, monkeypatch, tmp_path, primary, digit, broken, attempts, outcome):
-    pcm = PCM * 6  # two chunks, so an early 1 must not cut the greeting short
+@pytest.mark.parametrize(
+    "primary,digit,broken,attempts,outcome",
+    [
+        ("openai", "1", (), ["openai"], "appointment_booked"),
+        ("gemini", "1", (), ["gemini"], "appointment_booked"),
+        ("gemini", "1", ("gemini",), ["gemini", "openai"], "appointment_booked"),
+        ("gemini", "1", ("gemini_after_setup",), ["gemini", "openai"], "appointment_booked"),
+        ("gemini", "2", (), [], "said_no"),
+        ("gemini", None, (), [], "no_reply"),
+        ("gemini", "1", ("gemini", "openai"), ["gemini", "openai"], "live_unavailable"),
+    ],
+)
+def test_bharat_handoff_on_the_same_phone_stream(
+    client, monkeypatch, tmp_path, primary, digit, broken, attempts, outcome
+):
+    pcm = PCM * 6
     connections = []
     live_sockets = []
     playback_finished = False
 
-    async def synthesize(text, voice):
+    async def get_profile(profile_id, version, api_key):
+        assert (profile_id, version, api_key) == ("saved-voice", 2, "scoped-test-key")
+        return SimpleNamespace(id=profile_id, version=version, display_name="Saved Voice", locale="te-IN",
+                               model_version="test-v1", source_voice="bhavana")
+
+    async def synthesize(text, profile, api_key):
+        assert (text, profile.version, api_key) == (GREETING, 2, "scoped-test-key")
         return pcm
 
     @asynccontextmanager
@@ -234,12 +325,20 @@ def test_bharat_handoff_on_the_same_phone_stream(client, monkeypatch, tmp_path, 
         yield socket
 
     for name, value in {
-        "TESTING": "0", "PLIVO_AUTH_ID": "", "VA_VOICE_PIPELINE": "realtime",
-        "VA_VOICE_ENGINE": primary, "OPENAI_API_KEY": "mock-openai", "GEMINI_API_KEY": "mock-gemini",
-        "GEMINI_BACKEND": "", "VA_GEMINI_PROXY": "", "VA_RECORDINGS_DIR": str(tmp_path),
+        "TESTING": "0",
+        "PLIVO_AUTH_ID": "",
+        "VA_VOICE_PIPELINE": "realtime",
+        "VA_VOICE_ENGINE": primary,
+        "OPENAI_API_KEY": "mock-openai",
+        "GEMINI_API_KEY": "mock-gemini",
+        "GEMINI_BACKEND": "",
+        "VA_GEMINI_PROXY": "",
+        "VA_RECORDINGS_DIR": str(tmp_path),
     }.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(bharat, "synthesize_greeting", synthesize)
+    monkeypatch.setattr(bharat, "profile_api_key", lambda tenant_id: "scoped-test-key")
+    monkeypatch.setattr(bharat, "get_profile", get_profile)
+    monkeypatch.setattr(bharat, "synthesize_profile", synthesize)
     monkeypatch.setattr(realtime_session.websockets, "connect", mock_connect)
     monkeypatch.setattr(realtime_session, "GREETING_GUARD_SECONDS", 0)
     original_init = RecordedAudioSession.__init__
@@ -256,12 +355,27 @@ def test_bharat_handoff_on_the_same_phone_stream(client, monkeypatch, tmp_path, 
     monkeypatch.setattr(RecordedAudioSession, "__init__", short_answer_window)
     monkeypatch.setattr(RecordedAudioSession, "_play", track_playback)
     tenant_id = login(client)
-    clip_id = client.post("/dashboard/api/bharat-greetings", json={
-        "text": GREETING, "voice": "padmavathi",
-    }).raise_for_status().json()["id"]
+    clip_id = (
+        client.post(
+            "/dashboard/api/bharat-greetings",
+            json={
+                "text": GREETING,
+                "profile_id": "saved-voice",
+                "profile_version": 2,
+                "model_version": "test-v1",
+            },
+        )
+        .raise_for_status()
+        .json()["id"]
+    )
     campaign = campaign_payload(client, monkeypatch, tenant_id, clip_id)
-    saved = client.post("/dashboard/api/campaigns", json={**campaign, "bharat_handoff": True}).raise_for_status().json()
+    saved = (
+        client.post("/dashboard/api/campaigns", json={**campaign, "bharat_handoff": True})
+        .raise_for_status()
+        .json()
+    )
     assert saved["config"]["mode"] == "bharat_handoff"
+    assert saved["config"]["bharat_profile"] == {"id": "saved-voice", "name": "Saved Voice", "version": 2}
     call_id, stream = dial_campaign(client, saved["id"])
     assert not connections
 
@@ -277,7 +391,7 @@ def test_bharat_handoff_on_the_same_phone_stream(client, monkeypatch, tmp_path, 
         assert first + last == pcm
         if outcome == "appointment_booked":
             assert ws.receive_json()["event"] == "playAudio"
-            for _ in range(2):  # the echo gate needs two loud frames during the spoken opening
+            for _ in range(2):
                 ws.send_json({"event": "media", "media": {"payload": base64.b64encode(PCM[:320]).decode()}})
             assert ws.receive_json()["event"] == "playAudio"
         with pytest.raises(WebSocketDisconnect) as closed:
@@ -285,18 +399,28 @@ def test_bharat_handoff_on_the_same_phone_stream(client, monkeypatch, tmp_path, 
         assert closed.value.code == 1000
 
     assert connections == attempts
-    history = client.get("/dashboard/api/calls").json()[0]
+    from app.services.postcall import drain
+
+    drain()
+    history = client.get(f"/dashboard/api/calls/{client.get('/dashboard/api/calls').json()[0]['id']}").json()
     assert (history["id"], history["status"], history["outcome"]) == (call_id, "completed", outcome)
+    assert history["bharat_profile"] == saved["config"]["bharat_profile"]
     expected_turns = [{"role": "agent", "text": GREETING}]
     if digit is not None:
-        expected_turns.append({"role": "caller", "text": f"(pressed {digit}: {'yes' if digit == '1' else 'no'})"})
+        expected_turns.append(
+            {"role": "caller", "text": f"(pressed {digit}: {'yes' if digit == '1' else 'no'})"}
+        )
     if outcome == "appointment_booked":
         live = live_sockets[0]
         assert live.heard_audio
         assert "without repeating the recorded greeting" in live.instructions
-        expected_turns.extend([{"role": "agent", "text": live.opening_text},
-                               {"role": "caller", "text": live.caller_text},
-                               {"role": "agent", "text": live.booked_text}])
+        expected_turns.extend(
+            [
+                {"role": "agent", "text": live.opening_text},
+                {"role": "caller", "text": live.caller_text},
+                {"role": "agent", "text": live.booked_text},
+            ]
+        )
         with SessionLocal() as db:
             assert db.query(Appointment).filter_by(call_id=call_id).count() == 1
     assert history["turns"] == expected_turns

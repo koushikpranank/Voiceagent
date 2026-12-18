@@ -1,5 +1,3 @@
-"""Provider interfaces. The call engine depends only on these, never on a vendor SDK."""
-
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -9,6 +7,13 @@ class DialResult:
     provider_call_id: str
     accepted: bool
     reason: str | None = None
+    uncertain: bool = False
+
+
+@dataclass
+class DialReconciliation:
+    status: str
+    provider_call_id: str = ""
 
 
 @dataclass
@@ -27,9 +32,7 @@ class AgentReply:
 class TelephonyProvider(Protocol):
     def dial(
         self, to_e164: str, from_number: str, callback_url: str, custom_field: str = ""
-    ) -> DialResult:
-        """from_number is the ExoPhone shown to the customer. custom_field carries our call id."""
-        ...
+    ) -> DialResult: ...
 
     def hangup(self, provider_call_id: str) -> None: ...
 

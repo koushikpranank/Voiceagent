@@ -1,6 +1,5 @@
 import os
 
-# Prevent transformers from importing TensorFlow — avoids NumPy 2 / TF incompatibility
 os.environ.setdefault("USE_TF", "0")
 os.environ.setdefault("COQUI_TOS_AGREED", "1")
 
@@ -21,18 +20,6 @@ if _env_path.exists():
 
 from app.api.deps import current_tenant
 from app.api.routes import router
-from app.config import get_settings
-from app.db import get_session, init_db
-from app.models import Tenant
-from app.providers.base import TelephonyProvider
-from app.providers.mock import MockTelephony
-from app.services.compliance import InMemoryDNDRegistry
-from app.services.scheduler import dispatch_due
-from app.dashboard import router as dashboard_router
-from app.dashboard_ops import ops as dashboard_ops_router
-from app.campaign_live import live as campaign_live_router
-from app.report import reports as reports_router
-from app.streaming.ws import discard_prepared, prepare_call, router as stream_router, stream_token
 from app.auth import (
     SESSION_COOKIE,
     authenticate_user,
@@ -42,6 +29,19 @@ from app.auth import (
     get_session_data,
     require_session,
 )
+from app.campaign_live import live as campaign_live_router
+from app.config import get_settings
+from app.dashboard import router as dashboard_router
+from app.dashboard_ops import ops as dashboard_ops_router
+from app.db import get_session, init_db
+from app.models import Tenant
+from app.providers.base import TelephonyProvider
+from app.providers.mock import MockTelephony
+from app.report import reports as reports_router
+from app.services.compliance import InMemoryDNDRegistry
+from app.services.scheduler import dispatch_due
+from app.streaming.ws import discard_prepared, prepare_call, stream_token
+from app.streaming.ws import router as stream_router
 
 app = FastAPI(title="Voice Agent Platform", version="0.1.0")
 app.include_router(router, prefix="/v1")
@@ -51,8 +51,6 @@ app.include_router(dashboard_ops_router)
 app.include_router(campaign_live_router)
 app.include_router(reports_router)
 
-
-# ── Auth page & API ───────────────────────────────────────────────────────
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page():
@@ -102,8 +100,6 @@ async def api_me(request: Request):
     }
 
 
-# ── Tenant management (admin) ─────────────────────────────────────────────
-
 @app.get("/dashboard/api/tenants")
 async def list_tenants(request: Request):
     sess = require_session(request)
@@ -111,6 +107,7 @@ async def list_tenants(request: Request):
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
     from app.db import SessionLocal
     from app.models import Tenant as TenantModel
+
     with SessionLocal() as db:
         rows = db.query(TenantModel).order_by(TenantModel.id).all()
         return [{"id": r.id, "name": r.name, "created_at": r.created_at.isoformat()} for r in rows]
@@ -131,18 +128,25 @@ async def create_tenant(request: Request):
     if not tenant_name or not admin_email:
         return JSONResponse({"detail": "name and email required"}, status_code=400)
     import secrets as _s
+
     from app.api.deps import hash_key
-    from app.db import SessionLocal
-    from app.models import Tenant as TenantModel, TenantUser
     from app.auth import hash_new_password
+    from app.db import SessionLocal
+    from app.models import Tenant as TenantModel
+    from app.models import TenantUser
+
     with SessionLocal() as db:
         raw_key = _s.token_urlsafe(32)
         t = TenantModel(name=tenant_name, api_key_hash=hash_key(raw_key), webhook_secret=_s.token_urlsafe(32))
         db.add(t)
         db.flush()
         user = TenantUser(
-            tenant_id=t.id, name="Admin", email=admin_email,
-            password_hash=hash_new_password(admin_password), role="admin", active=True,
+            tenant_id=t.id,
+            name="Admin",
+            email=admin_email,
+            password_hash=hash_new_password(admin_password),
+            role="admin",
+            active=True,
         )
         db.add(user)
         db.commit()
@@ -152,11 +156,11 @@ async def create_tenant(request: Request):
 @app.get("/")
 def root():
     from fastapi.responses import RedirectResponse
+
     return RedirectResponse("/dashboard/")
 
 
 def get_telephony() -> TelephonyProvider:
-    """Plivo when credentials are configured; otherwise the offline mock."""
     if os.getenv("TESTING") == "1":
         return MockTelephony()
     auth_id = os.getenv("PLIVO_AUTH_ID")
@@ -174,6 +178,7 @@ def get_telephony() -> TelephonyProvider:
 @app.on_event("startup")
 def _startup() -> None:
     import traceback
+
     try:
         print("[Startup] Initializing database...")
         init_db()
@@ -190,27 +195,29 @@ def _startup() -> None:
         traceback.print_exc()
     try:
         from app.streaming.xtts_provider import warmup
+
         warmup()
     except Exception as e:
         print(f"[Startup] XTTS warmup skipped: {e}")
     try:
         from app.streaming.piper_tts import warmup as piper_warmup
+
         piper_warmup()
     except Exception as e:
         print(f"[Startup] Piper warmup skipped: {e}")
 
 
 @app.post("/v1/plivo/ring/{call_id}")
-async def plivo_ring(call_id: int):
-    """Plivo hits this when the phone starts ringing. Warms up the voice agent so it can speak on pickup."""
+async def plivo_ring(call_id: int, request: Request):
+    await _provider_call_id(call_id, request)
     prepare_call(call_id)
     return Response(content="OK", media_type="text/plain")
 
 
 @app.post("/v1/plivo/answer/{call_id}")
 async def plivo_answer(call_id: int, request: Request):
-    """Plivo hits this when the callee answers. Returns XML that opens a bidirectional audio stream."""
     settings = get_settings()
+    await _provider_call_id(call_id, request)
     prepare_call(call_id)
     token = stream_token(call_id)
     ws_url = settings.public_url.replace("http://", "wss://").replace("https://", "wss://")
@@ -228,7 +235,6 @@ async def plivo_answer(call_id: int, request: Request):
 
 @app.post("/v1/plivo/status/{call_id}")
 async def plivo_status(call_id: int, request: Request):
-    """Plivo hangup/status callback. Updates call record with outcome and duration."""
     discard_prepared(call_id)
     try:
         form = await request.form()
@@ -251,21 +257,20 @@ async def plivo_status(call_id: int, request: Request):
     with SL() as db:
         call = db.get(Call, call_id)
         if call:
+            if data.get("CallUUID"):
+                call.provider_call_id = str(data["CallUUID"])
             plivo_status_val = str(data.get("CallStatus", data.get("Status", ""))).lower()
             hangup_cause = str(data.get("HangupCause", data.get("HangupCauseName", "")))
             duration = data.get("Duration", data.get("BillDuration", "0"))
 
-            # Preserve a failure already recorded by the voice stream. Plivo may
-            # still report its leg as completed after the app closes the stream.
-            new_status = CallStatus.FAILED if call.status == CallStatus.FAILED else status_map.get(plivo_status_val)
+            new_status = (
+                CallStatus.FAILED if call.status == CallStatus.FAILED else status_map.get(plivo_status_val)
+            )
             if new_status:
                 call.status = new_status
             elif plivo_status_val not in ("ringing", "in-progress", "early-media"):
                 call.status = CallStatus.COMPLETED
 
-            # The agent's outcome (appointment_booked, do_not_call, ...) is saved when the call's audio stream
-            # closes, often before this callback; Plivo's hang-up cause only fills the gap for calls that
-            # never had a conversation (no answer, busy, failed).
             if not call.outcome:
                 call.outcome = hangup_cause or plivo_status_val or None
             try:
@@ -289,10 +294,10 @@ async def plivo_status(call_id: int, request: Request):
 
 @app.post("/v1/dispatch")
 def dispatch(tenant: Tenant = Depends(current_tenant), session: Session = Depends(get_session)):
-    """Run one scheduling pass for this tenant's due leads."""
     settings = get_settings()
     report = dispatch_due(
         session,
+        tenant_id=tenant.id,
         telephony=get_telephony(),
         dnd=InMemoryDNDRegistry(),
         now=datetime.utcnow(),
@@ -301,3 +306,16 @@ def dispatch(tenant: Tenant = Depends(current_tenant), session: Session = Depend
     )
     session.commit()
     return {"dialed": report.dialed, "skipped": report.skipped}
+
+
+async def _provider_call_id(call_id, request):
+    data = await request.form()
+    if data.get("CallUUID"):
+        from app.db import SessionLocal
+        from app.models import Call
+
+        with SessionLocal() as db:
+            call = db.get(Call, call_id)
+            if call:
+                call.provider_call_id = str(data["CallUUID"])
+                db.commit()

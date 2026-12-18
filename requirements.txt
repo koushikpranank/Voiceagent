@@ -20,3 +20,5 @@ piper-tts>=1.8.0
 plivo>=4.60.0
 psycopg2-binary>=2.9.9
 gunicorn>=22.0.0
+
+boto3==1.45.3

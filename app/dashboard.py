@@ -1,28 +1,19 @@
-"""Dashboard API endpoints for Excel upload, call management, and data viewing."""
-
 import io
 import os
 import re
-import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from app.db import SessionLocal
-from app.streaming.call_recorder import recording_path, recording_url
 from app.models import AIEmployee, Call, CallDirection, CallStatus, CallTurn, ContactList, Lead, LeadStatus
+from app.services.dial_queue import capacity_used, delete_dependencies, reserve, send_reserved, tenant_lock
+from app.streaming.call_recorder import recording_response
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
-# Per-tenant auto-call state  (tenant_id -> value)
-STUCK_CALL_MINUTES = 30  # no real campaign call lasts this long
-# Simultaneous calls the auto-dialer keeps open per tenant (1-4); VA_AUTO_CALL_LINES lowers it.
-AUTO_CALL_LINES = min(4, max(1, int(os.getenv("VA_AUTO_CALL_LINES", "4") or 4)))
-_auto_call_active: dict[int, bool] = {}
-_auto_call_stats: dict[int, dict] = {}
 
-# Per-tenant AI agent config
 _ai_agent_config: dict[int, dict] = {}
 
 
@@ -37,12 +28,14 @@ def _to_e164(raw: str) -> str:
 
 def _suma_html() -> HTMLResponse:
     from pathlib import Path
+
     html = (Path(__file__).parent / "suma.html").read_text(encoding="utf-8")
     return HTMLResponse(html)
 
 
 def _require_tid(request: Request) -> int:
     from app.auth import require_tenant_id
+
     return require_tenant_id(request)
 
 
@@ -64,6 +57,7 @@ def _default_agent_config(tid: int) -> dict:
 @router.get("/", response_class=HTMLResponse)
 async def dashboard_page(request: Request):
     from app.auth import get_session_data
+
     if not get_session_data(request):
         return RedirectResponse("/login?next=/dashboard/", status_code=302)
     return _suma_html()
@@ -72,6 +66,7 @@ async def dashboard_page(request: Request):
 @router.get("/single", response_class=HTMLResponse)
 async def single_call_page(request: Request):
     from app.auth import get_session_data
+
     if not get_session_data(request):
         return RedirectResponse("/login?next=/dashboard/single", status_code=302)
     return _suma_html()
@@ -80,6 +75,7 @@ async def single_call_page(request: Request):
 @router.get("/campaign", response_class=HTMLResponse)
 async def campaign_page(request: Request):
     from app.auth import get_session_data
+
     if not get_session_data(request):
         return RedirectResponse("/login?next=/dashboard/campaign", status_code=302)
     return _suma_html()
@@ -88,6 +84,7 @@ async def campaign_page(request: Request):
 @router.get("/history", response_class=HTMLResponse)
 async def history_page(request: Request):
     from app.auth import get_session_data
+
     if not get_session_data(request):
         return RedirectResponse("/login?next=/dashboard/history", status_code=302)
     return _suma_html()
@@ -103,10 +100,14 @@ def get_stats(request: Request):
         done = db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.DONE).count()
         failed = db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.FAILED).count()
         total_calls = db.query(Call).filter(Call.tenant_id == tid).count()
-        completed_calls = db.query(Call).filter(Call.tenant_id == tid, Call.status == CallStatus.COMPLETED).count()
-        unanswered_busy = db.query(Call).filter(
-            Call.tenant_id == tid, Call.status.in_([CallStatus.NO_ANSWER, CallStatus.BUSY])
-        ).count()
+        completed_calls = (
+            db.query(Call).filter(Call.tenant_id == tid, Call.status == CallStatus.COMPLETED).count()
+        )
+        unanswered_busy = (
+            db.query(Call)
+            .filter(Call.tenant_id == tid, Call.status.in_([CallStatus.NO_ANSWER, CallStatus.BUSY]))
+            .count()
+        )
         return {
             "total_leads": total_leads,
             "new_leads": new_leads,
@@ -139,32 +140,23 @@ def list_leads(request: Request):
 
 
 @router.get("/api/calls")
-def list_calls(request: Request):
-    tid = _require_tid(request)
-    with SessionLocal() as db:
-        calls = db.query(Call).filter(Call.tenant_id == tid).order_by(Call.id.desc()).limit(1000).all()
-        result = []
-        for c in calls:
-            lead = db.get(Lead, c.lead_id) if c.lead_id else None
-            turns = db.query(CallTurn).filter_by(call_id=c.id).order_by(CallTurn.id).all()
-            cf = c.captured_fields or {}
-            result.append({
-                "id": c.id,
-                "phone": lead.phone_e164 if lead else cf.get("phone", "—"),
-                "name": lead.name if lead else cf.get("name", "—"),
-                "status": c.status.value,
-                "outcome": c.outcome or "—",
-                "duration": c.billed_seconds,
-                "started": c.started_at.isoformat() if c.started_at else None,
-                "turns": [{"role": t.role, "text": t.text} for t in turns],
-                "recording": recording_url(c),
-            })
-        return result
+def list_calls(
+    request: Request, response: Response, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)
+):
+    from app.services.call_history import call_summaries
+
+    return call_summaries(_require_tid(request), response, page, page_size)
+
+
+@router.get("/api/calls/{call_id}")
+def call_detail(request: Request, call_id: int):
+    from app.services.call_history import call_details
+
+    return call_details(_require_tid(request), call_id)
 
 
 @router.get("/api/calls/{call_id}/recording")
 def call_recording(request: Request, call_id: int, token: str = ""):
-    """The call's audio. Opens with the agent's report share token, or a signed-in user of the same tenant."""
     import hmac
 
     from app.report import report_token
@@ -179,10 +171,8 @@ def call_recording(request: Request, call_id: int, token: str = ""):
                 raise HTTPException(status_code=403, detail="This recording link is not valid")
         elif call.tenant_id != tenant_id:
             raise HTTPException(status_code=404, detail="No recording for this call")
-        path = recording_path(call.recording_file)
-    if path is None:
-        raise HTTPException(status_code=404, detail="No recording for this call")
-    return FileResponse(path, media_type="audio/wav", filename=f"call_{call_id}.wav")
+        key = call.recording_file
+    return recording_response(key, call_id)
 
 
 @router.post("/api/add_lead")
@@ -218,9 +208,11 @@ def add_lead_manually(request: Request, payload: dict):
 @router.post("/api/recall/{lead_id}")
 def recall_lead(request: Request, lead_id: int):
     import os
+
     from app.config import get_settings
     from app.providers.mock import MockTelephony
     from app.services.scheduler import dispatch_due
+
     tid = _require_tid(request)
 
     with SessionLocal() as db:
@@ -235,13 +227,18 @@ def recall_lead(request: Request, lead_id: int):
         auth_id = os.getenv("PLIVO_AUTH_ID")
         if auth_id:
             from app.providers.plivo import PlivoTelephony
-            telephony = PlivoTelephony(auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url)
+
+            telephony = PlivoTelephony(
+                auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url
+            )
         else:
             telephony = MockTelephony()
 
         from app.services.compliance import InMemoryDNDRegistry
+
         report = dispatch_due(
             db,
+            tenant_id=tid,
             telephony=telephony,
             dnd=InMemoryDNDRegistry(),
             now=datetime.now(timezone.utc),
@@ -255,6 +252,7 @@ def recall_lead(request: Request, lead_id: int):
 @router.post("/api/upload")
 async def upload_excel(request: Request, file: UploadFile = File(...)):
     import openpyxl
+
     tid = _require_tid(request)
 
     content = await file.read()
@@ -302,15 +300,17 @@ async def upload_excel(request: Request, file: UploadFile = File(...)):
                 continue
 
             name = str(row[name_col]).strip() if name_col is not None and row[name_col] else None
-            db.add(Lead(
-                tenant_id=tid,
-                employee_id=employee_id,
-                phone_e164=phone,
-                name=name,
-                status=LeadStatus.NEW,
-                source="excel",
-                next_attempt_at=datetime.now(timezone.utc),
-            ))
+            db.add(
+                Lead(
+                    tenant_id=tid,
+                    employee_id=employee_id,
+                    phone_e164=phone,
+                    name=name,
+                    status=LeadStatus.NEW,
+                    source="excel",
+                    next_attempt_at=datetime.now(timezone.utc),
+                )
+            )
             added += 1
         cl = ContactList(
             tenant_id=tid,
@@ -331,25 +331,30 @@ async def upload_excel(request: Request, file: UploadFile = File(...)):
 
 @router.post("/api/dispatch")
 def dispatch_all(request: Request):
+    import os
+
     from app.config import get_settings
     from app.providers.mock import MockTelephony
     from app.services.compliance import InMemoryDNDRegistry
     from app.services.scheduler import dispatch_due
-    import os
+
     tid = _require_tid(request)
 
     with SessionLocal() as db:
-        emp = db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).first()
         settings = get_settings()
         auth_id = os.getenv("PLIVO_AUTH_ID")
         if auth_id:
             from app.providers.plivo import PlivoTelephony
-            telephony = PlivoTelephony(auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url)
+
+            telephony = PlivoTelephony(
+                auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url
+            )
         else:
             telephony = MockTelephony()
 
         report = dispatch_due(
             db,
+            tenant_id=tid,
             telephony=telephony,
             dnd=InMemoryDNDRegistry(),
             now=datetime.now(timezone.utc),
@@ -361,179 +366,51 @@ def dispatch_all(request: Request):
         return {"dialed": report.dialed, "skipped": report.skipped}
 
 
-def _note_waiting(tenant_id: int, report, employee) -> None:
-    """Remember, and log once, why contacts are waiting when nothing could be dialed."""
-    from collections import Counter
-
-    from app.services.scheduler import explain_wait
-
-    waiting = ""
-    if not report.dialed and report.skipped:
-        reason = Counter(report.skipped.values()).most_common(1)[0][0]
-        waiting = explain_wait(reason, employee)
-        if waiting != _auto_call_stats[tenant_id].get("waiting"):
-            print(f"[AUTO-CALL][tid={tenant_id}] {len(report.skipped)} contacts waiting: {waiting}")
-    _auto_call_stats[tenant_id]["waiting"] = waiting
-
-
-def _auto_call_loop(tenant_id: int):
-    import os
-    import time
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import Session as SASession
-    from app.config import get_settings
-    from app.services.compliance import InMemoryDNDRegistry
-    from app.services.scheduler import dispatch_due
-
-    url = get_settings().database_url
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    engine = create_engine(url, connect_args=connect_args)
-    _auto_call_stats[tenant_id] = {"total_dialed": 0, "remaining": 0}
-
-    while _auto_call_active.get(tenant_id):
-        should_wait = False
-        did_dial = False
-
-        try:
-            with SASession(engine) as db:
-                remaining = db.query(Lead).filter(Lead.tenant_id == tenant_id, Lead.status == LeadStatus.NEW).count()
-                _auto_call_stats[tenant_id]["remaining"] = remaining
-                if remaining == 0:
-                    _auto_call_active[tenant_id] = False
-                    break
-
-                # Only time out calls stuck in DIALING state for > 2 minutes (no answer/network drop)
-                dialing_timeout = datetime.now(timezone.utc) - timedelta(seconds=120)
-                stale_dialing = db.query(Call).filter(
-                    Call.tenant_id == tenant_id,
-                    Call.status == CallStatus.DIALING,
-                    Call.started_at < dialing_timeout,
-                ).all()
-                for c in stale_dialing:
-                    c.status = CallStatus.NO_ANSWER
-                # A call "connected" this long never sent its hang-up callback; free the line it holds.
-                stuck = db.query(Call).filter(
-                    Call.tenant_id == tenant_id,
-                    Call.status == CallStatus.CONNECTED,
-                    Call.started_at < datetime.now(timezone.utc) - timedelta(minutes=STUCK_CALL_MINUTES),
-                ).all()
-                for c in stuck:
-                    c.status = CallStatus.FAILED
-                if stuck:
-                    print(f"[AUTO-CALL][tid={tenant_id}] freed {len(stuck)} lines held by calls stuck as connected")
-                if stale_dialing or stuck:
-                    db.commit()
-
-                in_flight = db.query(Call).filter(
-                    Call.tenant_id == tenant_id,
-                    Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED])
-                ).count()
-                if in_flight >= AUTO_CALL_LINES:
-                    should_wait = True
-                else:
-                    batch = AUTO_CALL_LINES - in_flight
-                    emp = db.query(AIEmployee).filter(AIEmployee.tenant_id == tenant_id).first()
-                    if emp and emp.max_concurrency != AUTO_CALL_LINES:
-                        emp.max_concurrency = AUTO_CALL_LINES
-                        db.flush()
-
-                    settings = get_settings()
-                    auth_id = os.getenv("PLIVO_AUTH_ID")
-                    if auth_id:
-                        from app.providers.plivo import PlivoTelephony
-                        telephony = PlivoTelephony(auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url)
-                    else:
-                        from app.providers.mock import MockTelephony
-                        telephony = MockTelephony()
-
-                    report = dispatch_due(
-                        db,
-                        telephony=telephony,
-                        dnd=InMemoryDNDRegistry(),
-                        now=datetime.now(timezone.utc),
-                        callback_url=f"{settings.public_url}/v1/plivo/status",
-                        retry_delay_minutes=settings.retry_delay_minutes,
-                        batch_size=batch,
-                    )
-                    db.commit()
-                    _auto_call_stats[tenant_id]["total_dialed"] += len(report.dialed)
-                    did_dial = len(report.dialed) > 0
-                    _note_waiting(tenant_id, report, emp)
-        except Exception as e:
-            print(f"[AUTO-CALL][tid={tenant_id}] error: {e}")
-
-        if should_wait:
-            time.sleep(15)
-        elif did_dial:
-            time.sleep(15)
-        else:
-            time.sleep(10)
-
-    engine.dispose()
-
-
 def _open_calling_hours(tid: int) -> None:
     from app.services.scheduler import FULL_DAY
 
     with SessionLocal() as db:
         for emp in db.query(AIEmployee).filter(AIEmployee.tenant_id == tid):
-            emp.window_start, emp.window_end = FULL_DAY  # calls may go out at any hour
+            emp.window_start, emp.window_end = FULL_DAY
         db.commit()
 
 
 def _get_tid_from_request_or_first(request=None) -> int:
     if request is not None:
         from app.auth import get_session_data
+
         sess = get_session_data(request)
         if sess:
             return sess["tenant_id"]
-    # fallback for internal calls (e.g. from campaign launch)
+
     with SessionLocal() as db:
         from app.models import Tenant
+
         t = db.query(Tenant).first()
         return t.id if t else 1
 
 
 @router.post("/api/autocall/start")
 def start_auto_call(request: Request):
+    from app.services.dial_queue import set_enabled
+
     tid = _require_tid(request)
-    if _auto_call_active.get(tid):
-        stats = _auto_call_stats.get(tid, {"total_dialed": 0, "remaining": 0})
-        return {"status": "already_running", **stats}
     _open_calling_hours(tid)
-    _auto_call_active[tid] = True
-    t = threading.Thread(target=_auto_call_loop, args=(tid,), daemon=True)
-    t.start()
-    with SessionLocal() as db:
-        remaining = db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
-    return {"status": "started", "remaining": remaining}
+    return set_enabled(tid, True)
 
 
 @router.post("/api/autocall/stop")
 def stop_auto_call(request: Request):
-    tid = _require_tid(request)
-    _auto_call_active[tid] = False
-    stats = _auto_call_stats.get(tid, {"total_dialed": 0, "remaining": 0})
-    return {"status": "stopped", **stats}
+    from app.services.dial_queue import set_enabled
+
+    return set_enabled(_require_tid(request), False)
 
 
 @router.get("/api/autocall/status")
 def auto_call_status(request: Request):
-    tid = _require_tid(request)
-    with SessionLocal() as db:
-        remaining = db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
-        in_flight = db.query(Call).filter(
-            Call.tenant_id == tid,
-            Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED])
-        ).count()
-    stats = _auto_call_stats.get(tid, {"total_dialed": 0})
-    return {
-        "active": _auto_call_active.get(tid, False),
-        "remaining": remaining,
-        "in_flight": in_flight,
-        "total_dialed": stats.get("total_dialed", 0),
-        "waiting": stats.get("waiting", ""),
-    }
+    from app.services.dial_queue import status
+
+    return status(_require_tid(request))
 
 
 @router.post("/api/reset")
@@ -563,7 +440,11 @@ def update_lead(request: Request, lead_id: int, payload: dict):
             phone = _to_e164(payload["phone"])
             if len(phone) < 12:
                 return {"error": "Invalid phone number"}
-            existing = db.query(Lead).filter(Lead.tenant_id == tid, Lead.phone_e164 == phone, Lead.id != lead_id).first()
+            existing = (
+                db.query(Lead)
+                .filter(Lead.tenant_id == tid, Lead.phone_e164 == phone, Lead.id != lead_id)
+                .first()
+            )
             if existing:
                 return {"error": "Phone number already exists"}
             lead.phone_e164 = phone
@@ -585,10 +466,10 @@ def delete_lead(request: Request, lead_id: int):
         lead = db.query(Lead).filter(Lead.id == lead_id, Lead.tenant_id == tid).first()
         if not lead:
             return {"error": "Lead not found"}
-        db.query(CallTurn).filter(
-            CallTurn.call_id.in_(db.query(Call.id).filter_by(lead_id=lead_id))
-        ).delete(synchronize_session=False)
-        db.query(Call).filter_by(lead_id=lead_id).delete()
+        call_ids = [c.id for c in db.query(Call.id).filter_by(tenant_id=tid, lead_id=lead_id)]
+        delete_dependencies(db, tid, call_ids)
+        db.query(CallTurn).filter(CallTurn.call_id.in_(call_ids)).delete(synchronize_session=False)
+        db.query(Call).filter_by(tenant_id=tid, lead_id=lead_id).delete()
         db.delete(lead)
         db.commit()
         return {"deleted": lead_id}
@@ -603,9 +484,19 @@ def move_lead(request: Request, lead_id: int, payload: dict):
         if not lead:
             return {"error": "Lead not found"}
         if direction == "up":
-            swap = db.query(Lead).filter(Lead.tenant_id == tid, Lead.id > lead_id).order_by(Lead.id.asc()).first()
+            swap = (
+                db.query(Lead)
+                .filter(Lead.tenant_id == tid, Lead.id > lead_id)
+                .order_by(Lead.id.asc())
+                .first()
+            )
         else:
-            swap = db.query(Lead).filter(Lead.tenant_id == tid, Lead.id < lead_id).order_by(Lead.id.desc()).first()
+            swap = (
+                db.query(Lead)
+                .filter(Lead.tenant_id == tid, Lead.id < lead_id)
+                .order_by(Lead.id.desc())
+                .first()
+            )
         if not swap:
             return {"error": "Cannot move further"}
         lead.phone_e164, swap.phone_e164 = swap.phone_e164, lead.phone_e164
@@ -625,13 +516,19 @@ def bulk_delete_leads(request: Request, payload: dict):
     if not ids:
         return {"error": "No IDs provided"}
     with SessionLocal() as db:
-        valid_lead_ids = [r[0] for r in db.query(Lead.id).filter(Lead.id.in_(ids), Lead.tenant_id == tid).all()]
+        valid_lead_ids = [
+            r[0] for r in db.query(Lead.id).filter(Lead.id.in_(ids), Lead.tenant_id == tid).all()
+        ]
         if not valid_lead_ids:
             return {"deleted": 0}
-        db.query(CallTurn).filter(
-            CallTurn.call_id.in_(db.query(Call.id).filter(Call.lead_id.in_(valid_lead_ids)))
-        ).delete(synchronize_session=False)
-        db.query(Call).filter(Call.lead_id.in_(valid_lead_ids)).delete(synchronize_session=False)
+        call_ids = [
+            c.id for c in db.query(Call.id).filter(Call.tenant_id == tid, Call.lead_id.in_(valid_lead_ids))
+        ]
+        delete_dependencies(db, tid, call_ids)
+        db.query(CallTurn).filter(CallTurn.call_id.in_(call_ids)).delete(synchronize_session=False)
+        db.query(Call).filter(Call.tenant_id == tid, Call.lead_id.in_(valid_lead_ids)).delete(
+            synchronize_session=False
+        )
         deleted = db.query(Lead).filter(Lead.id.in_(valid_lead_ids)).delete(synchronize_session=False)
         db.commit()
         return {"deleted": deleted}
@@ -662,18 +559,17 @@ def delete_call(request: Request, call_id: int):
         call = db.query(Call).filter(Call.id == call_id, Call.tenant_id == tid).first()
         if not call:
             return {"error": "Call not found"}
+        delete_dependencies(db, tid, [call_id])
         db.query(CallTurn).filter_by(call_id=call_id).delete()
         db.delete(call)
         db.commit()
         return {"deleted": call_id}
 
 
-# ── AI Agent Section ─────────────────────────────────────────────────────
-
-
 @router.get("/ai-agent", response_class=HTMLResponse)
 async def ai_agent_page(request: Request):
     from app.auth import get_session_data
+
     if not get_session_data(request):
         return RedirectResponse("/login?next=/dashboard/ai-agent", status_code=302)
     return _suma_html()
@@ -703,10 +599,11 @@ def save_ai_agent_config(request: Request, payload: dict):
 
 @router.post("/api/ai-agent/call")
 def ai_agent_call(request: Request, payload: dict):
-    """Make a single AI agent call to a phone number."""
     import os
+
     from app.config import get_settings
     from app.streaming.ws import set_call_mode
+
     tid = _require_tid(request)
 
     phone = payload.get("phone", "")
@@ -718,13 +615,11 @@ def ai_agent_call(request: Request, payload: dict):
 
     cfg = _ai_agent_config.get(tid, _default_agent_config(tid))
     with SessionLocal() as db:
+        tenant_lock(db, tid)
         emp = db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).first()
         if not emp:
             return {"error": "No AI employee configured"}
-        active = db.query(Call).filter(
-            Call.tenant_id == tid,
-            Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED]),
-        ).count()
+        active = capacity_used(db, tid)
         if active >= 5:
             return {"error": "This account already has five active calls"}
         emp.script = cfg["system_prompt"]
@@ -739,8 +634,18 @@ def ai_agent_call(request: Request, payload: dict):
             started_at=datetime.now(timezone.utc),
             captured_fields={"phone": e164, "name": name},
         )
-        db.add(call)
+        lead = Lead(
+            tenant_id=tid,
+            employee_id=emp.id,
+            phone_e164=e164,
+            name=name,
+            source="ai_agent_call",
+            next_attempt_at=datetime.utcnow(),
+        )
+        db.add(lead)
         db.flush()
+        call.lead_id = lead.id
+        job = reserve(db, lead, call, datetime.utcnow())
 
         set_call_mode(call.id, "ai_agent")
 
@@ -750,46 +655,24 @@ def ai_agent_call(request: Request, payload: dict):
             return {"error": "Plivo not configured"}
 
         from app.providers.plivo import PlivoTelephony
+
         telephony = PlivoTelephony(auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url)
         caller_id = emp.phone_number or os.getenv("VA_CALLER_ID")
         if not caller_id:
             return {"error": "AI employee has no assigned phone number or VA_CALLER_ID configured"}
 
-        result = telephony.dial(e164, caller_id, f"{settings.public_url}/v1/plivo/status", custom_field=str(call.id))
-        call.provider_call_id = result.provider_call_id or None
-        if not result.accepted:
-            call.status = CallStatus.REFUSED
-        db.commit()
+        result = send_reserved(db, job, telephony, e164, caller_id, f"{settings.public_url}/v1/plivo/status")
         return {"call_id": call.id, "accepted": result.accepted, "phone": e164, "name": name}
 
 
 @router.get("/api/ai-agent/calls")
-def get_ai_agent_calls(request: Request):
-    """Get recent AI agent calls with their conversation transcripts."""
-    tid = _require_tid(request)
-    with SessionLocal() as db:
-        calls = db.query(Call).filter(Call.tenant_id == tid).order_by(Call.id.desc()).limit(50).all()
-        result = []
-        for c in calls:
-            turns = db.query(CallTurn).filter_by(call_id=c.id).order_by(CallTurn.id).all()
-            if not turns and c.status not in (CallStatus.DIALING, CallStatus.CONNECTED):
-                continue
-            lead = db.get(Lead, c.lead_id) if c.lead_id else None
-            cf = c.captured_fields or {}
-            result.append({
-                "id": c.id,
-                "phone": lead.phone_e164 if lead else cf.get("phone", "—"),
-                "name": lead.name if lead else cf.get("name", "—"),
-                "status": c.status.value,
-                "outcome": c.outcome or "—",
-                "duration": c.billed_seconds or 0,
-                "started_at": c.started_at.isoformat() if c.started_at else None,
-                "turns": [{"role": t.role, "text": t.text} for t in turns],
-            })
-        return result
+def get_ai_agent_calls(
+    request: Request, response: Response, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)
+):
+    from app.services.call_history import call_summaries
 
+    return call_summaries(_require_tid(request), response, page, page_size)
 
-# ── Voice Tuning Section ────────────────────────────────────────────────
 
 @router.get("/voice-tuning", response_class=HTMLResponse)
 async def voice_tuning_page():
@@ -798,7 +681,8 @@ async def voice_tuning_page():
 
 @router.get("/api/voice/status")
 def voice_model_status():
-    from app.streaming.indicf5_tts import get_model_status, get_voice_profiles, get_active_profile
+    from app.streaming.indicf5_tts import get_active_profile, get_model_status, get_voice_profiles
+
     status = get_model_status()
     profiles = get_voice_profiles()
     active = get_active_profile()
@@ -833,6 +717,7 @@ def set_hf_token(payload: dict):
     with open(env_path, "w") as f:
         f.writelines(lines)
     from app.streaming.indicf5_tts import reset_model
+
     reset_model()
     return {"ok": True}
 
@@ -840,6 +725,7 @@ def set_hf_token(payload: dict):
 @router.post("/api/voice/load-model")
 def load_voice_model():
     from app.streaming.indicf5_tts import _load_model, get_model_status
+
     _load_model()
     return get_model_status()
 
@@ -850,8 +736,9 @@ async def upload_voice_profile(
     transcript: str = Form(""),
     name: str = Form(""),
 ):
-    from app.streaming.indicf5_tts import save_voice_profile
     import re as _re
+
+    from app.streaming.indicf5_tts import save_voice_profile
 
     audio_bytes = await audio.read()
     if not name.strip():
@@ -867,6 +754,7 @@ async def upload_voice_profile(
 @router.post("/api/voice/profile/{profile_id}/activate")
 def activate_voice_profile(profile_id: str):
     from app.streaming.indicf5_tts import set_active_profile
+
     set_active_profile(profile_id)
     return {"ok": True}
 
@@ -874,15 +762,16 @@ def activate_voice_profile(profile_id: str):
 @router.delete("/api/voice/profile/{profile_id}")
 def delete_voice_profile_endpoint(profile_id: str):
     from app.streaming.indicf5_tts import delete_voice_profile
+
     delete_voice_profile(profile_id)
     return {"ok": True}
 
 
 @router.post("/api/voice/test")
 async def test_voice(payload: dict):
-    """Test TTS synthesis — returns a WAV file."""
     import tempfile
-    from app.streaming.indicf5_tts import synthesize_to_file, get_active_profile
+
+    from app.streaming.indicf5_tts import get_active_profile, synthesize_to_file
 
     text = payload.get("text", "").strip()
     if not text:
@@ -902,18 +791,15 @@ async def test_voice(payload: dict):
     return FileResponse(tmp_path, media_type="audio/wav", filename="test_output.wav")
 
 
-# ── Client-facing per-agent report ──────────────────────────────────────
-
 @router.get("/report", response_class=HTMLResponse)
 def agent_report_page():
-    """The shareable client dashboard shell; it fetches its data from the report API with the share token."""
     from pathlib import Path
+
     return HTMLResponse((Path(__file__).parent / "agent_report.html").read_text(encoding="utf-8"))
 
 
 @router.get("/api/agents/{employee_id}/report")
 def agent_report_data(request: Request, employee_id: int, token: str = ""):
-    """An agent's details and every call's yes/no outcome. Open with a valid share `token`, or signed in."""
     import hmac
 
     from app.report import build_report, report_token
@@ -932,7 +818,6 @@ def agent_report_data(request: Request, employee_id: int, token: str = ""):
 
 @router.get("/api/agents/{employee_id}/share")
 def agent_report_share(request: Request, employee_id: int):
-    """The shareable report link for this agent (signed-in owners only)."""
     from app.report import report_token
 
     tid = _require_tid(request)

@@ -1,13 +1,13 @@
-"""WebSocket endpoint the telephony provider connects to for each live call."""
-
 import asyncio
 import base64
 import hashlib
 import hmac
 import os
+import threading
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -16,7 +16,7 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.models import AIEmployee, BharatGreeting, Call, CallStatus, CallTurn, Lead, LeadStatus
 from app.services.call_engine import CallResult, finalize_call
-from app.streaming.call_recorder import save_recording
+from app.services.postcall import submit_recording
 from app.streaming import factory
 from app.streaming.audio import FRAME_MS
 from app.streaming.gemini_live_session import GEMINI_MODEL, GeminiLiveSession
@@ -26,7 +26,6 @@ from app.streaming.protocol import parse_event
 from app.streaming.realtime_session import MODEL, MODEL_BY_TIER, RealtimeSession, call_details, persona
 from app.streaming.recorded import BHARAT_HANDOFF_MODE, RecordedAudioSession, _to_pcm_8k
 from app.streaming.session import StreamSession, pop_sentences
-from datetime import datetime
 
 router = APIRouter()
 VoiceSession = StreamSession | RealtimeSession | RecordedAudioSession | BharatHandoffSession
@@ -35,9 +34,9 @@ DEFAULT_TIMEZONE = "Asia/Kolkata"
 
 _call_modes: dict[int, str] = {}
 _call_lead_ids: dict[int, int | None] = {}
-# Realtime sessions started while the phone rings, waiting for the audio stream to connect.
+
 _prepared: dict[int, asyncio.Task] = {}
-PREPARED_TTL_SECONDS = 45  # ring timeout is 30s
+PREPARED_TTL_SECONDS = 45
 
 
 def set_call_mode(call_id: int, mode: str) -> None:
@@ -79,7 +78,7 @@ def _load_context(call_id: int) -> CallContext | None:
         clip = None
         if (clip_id := fields.get("bharat_greeting_id")) is not None:
             clip = db.get(BharatGreeting, clip_id)
-            if clip is None or clip.tenant_id != call.tenant_id:
+            if clip is None or clip.tenant_id != call.tenant_id or not clip.approved:
                 raise RuntimeError("Saved campaign audio is unavailable")
         lead = db.get(Lead, call.lead_id) if call.lead_id else None
         org = db.get(AppSetting, f"t{employee.tenant_id}:org")
@@ -92,7 +91,9 @@ def _load_context(call_id: int) -> CallContext | None:
             mode=_call_modes.get(call_id, fields.get("mode", "ai_agent")),
             greeting=fields.get("greeting", "") or extras.get("greeting", ""),
             caller_name=str((lead.name if lead else "") or fields.get("name") or ""),
-            caller_notes=str(((lead.metadata_json or {}).get("notes") if lead else "") or fields.get("notes") or ""),
+            caller_notes=str(
+                ((lead.metadata_json or {}).get("notes") if lead else "") or fields.get("notes") or ""
+            ),
             timezone=str(org_settings.get("timezone") or DEFAULT_TIMEZONE),
             agent_mode=str(extras.get("agent_mode") or "ai_agent"),
             lead_id=lead_id,
@@ -107,7 +108,6 @@ def _caller_line(caller_name: str) -> list[str]:
 
 
 def _local_time(timezone: str) -> datetime:
-    """The time where the caller is, so the agent knows the day and whether it is morning or evening."""
     try:
         return datetime.now(ZoneInfo(timezone))
     except Exception:
@@ -135,7 +135,7 @@ def _start_realtime(ctx: CallContext | None, engine: str | None = None) -> Realt
         return None
     tier = ctx.employee.voice_tier.value
     if ctx.mode == BHARAT_HANDOFF_MODE and tier == "voice_clone":
-        tier = "standard"  # the live leg uses the configured realtime provider's voice
+        tier = "standard"
     if not factory.use_realtime(tier, ctx.mode):
         return None
     call = {
@@ -172,7 +172,8 @@ async def _wait_for_realtime(session: RealtimeSession) -> bool:
 
 
 async def _select_ready_realtime(
-    initial: RealtimeSession | None, fallback: Callable[[], RealtimeSession | None],
+    initial: RealtimeSession | None,
+    fallback: Callable[[], RealtimeSession | None],
 ) -> RealtimeSession | None:
     if initial is None:
         return None
@@ -188,16 +189,19 @@ async def _select_ready_realtime(
 
 def _classic_script(ctx: CallContext) -> str:
     persona_settings = {k: v for k, v in _persona_settings(ctx).items() if k != "language_style"}
-    return "\n\n".join(part for part in (
-        ctx.employee.script,
-        call_details(ctx.caller_name, ctx.caller_notes, _local_time(ctx.timezone)),
-        "\n".join(persona(**persona_settings) + _caller_line(ctx.caller_name)),
-        ctx.memory_context,
-    ) if part)
+    return "\n\n".join(
+        part
+        for part in (
+            ctx.employee.script,
+            call_details(ctx.caller_name, ctx.caller_notes, _local_time(ctx.timezone)),
+            "\n".join(persona(**persona_settings) + _caller_line(ctx.caller_name)),
+            ctx.memory_context,
+        )
+        if part
+    )
 
 
 async def _prepare_classic(ctx: CallContext) -> dict:
-    """Write and voice the opening line while the phone rings, so the agent speaks the moment it is answered."""
     stt, llm, tts = factory.build_providers(ctx.employee, extras=ctx.extras)
     text = ctx.greeting.strip()
     if not text:
@@ -212,7 +216,9 @@ async def _prepare_classic(ctx: CallContext) -> dict:
     return {"type": "classic", "ctx": ctx, "providers": (stt, llm, tts), "opening": (text, pcm)}
 
 
-def _stream_session(ctx: CallContext, stream_sid: str, send, end, providers=None, opening=None) -> StreamSession:
+def _stream_session(
+    ctx: CallContext, stream_sid: str, send, end, providers=None, opening=None
+) -> StreamSession:
     stt, llm, tts = providers or factory.build_providers(ctx.employee, extras=ctx.extras)
     return StreamSession(
         stt=stt,
@@ -232,26 +238,35 @@ def _stream_session(ctx: CallContext, stream_sid: str, send, end, providers=None
 
 def _bharat_audio(clip: BharatGreeting) -> dict:
     return {
-        "pcm": clip.pcm, "filename": f"bharat-{clip.voice}.wav", "language": "te",
-        "greeting_text": clip.text, "keypad_only": True,
+        "pcm": clip.pcm,
+        "filename": f"bharat-{clip.voice}.wav",
+        "language": "te",
+        "greeting_text": clip.text,
+        "keypad_only": True,
     }
 
 
-def _bharat_session(ctx: CallContext, stream_sid: str, send, end) -> RecordedAudioSession | BharatHandoffSession:
+def _bharat_session(
+    ctx: CallContext, stream_sid: str, send, end
+) -> RecordedAudioSession | BharatHandoffSession:
     clip = ctx.bharat_greeting
     if clip is None:
         raise RuntimeError("Saved campaign audio is unavailable")
     audio = _bharat_audio(clip)
     if ctx.mode == BHARAT_HANDOFF_MODE:
-        async def connect_live() -> RealtimeSession | None:
-            return await _select_ready_realtime(_start_realtime(ctx), lambda: _start_realtime(ctx, engine="openai"))
 
-        return BharatHandoffSession(stream_sid=stream_sid, send=send, on_end=end, connect_live=connect_live, **audio)
+        async def connect_live() -> RealtimeSession | None:
+            return await _select_ready_realtime(
+                _start_realtime(ctx), lambda: _start_realtime(ctx, engine="openai")
+            )
+
+        return BharatHandoffSession(
+            stream_sid=stream_sid, send=send, on_end=end, connect_live=connect_live, **audio
+        )
     return RecordedAudioSession(stream_sid=stream_sid, send=send, on_end=end, **audio)
 
 
 def prepare_call(call_id: int) -> None:
-    """The phone is ringing or was just answered: get the agent ready to speak before the audio stream connects."""
     if call_id in _prepared:
         return
 
@@ -267,8 +282,12 @@ def prepare_call(call_id: int) -> None:
                 raw = base64.b64decode(audio["data"])
                 pcm = await asyncio.to_thread(_to_pcm_8k, raw, audio.get("content_type", "audio/mpeg"))
                 print(f"[WS] prepared recorded audio: {len(pcm)} bytes PCM")
-                return {"type": "recorded", "pcm": pcm, "filename": audio.get("filename", "greeting.mp3"),
-                        "language": ctx.employee.language}
+                return {
+                    "type": "recorded",
+                    "pcm": pcm,
+                    "filename": audio.get("filename", "greeting.mp3"),
+                    "language": ctx.employee.language,
+                }
             return None
         realtime = _start_realtime(ctx)
         if realtime is not None or ctx is None or ctx.mode == "broadcast":
@@ -276,7 +295,9 @@ def prepare_call(call_id: int) -> None:
         try:
             return await _prepare_classic(ctx)
         except Exception as e:
-            print(f"[WS] could not prepare the opening line ({type(e).__name__}: {e}); it will be made on pickup")
+            print(
+                f"[WS] could not prepare the opening line ({type(e).__name__}: {e}); it will be made on pickup"
+            )
             return None
 
     task = asyncio.create_task(prepare())
@@ -285,7 +306,6 @@ def prepare_call(call_id: int) -> None:
 
 
 def discard_prepared(call_id: int) -> None:
-    """The call ended without an audio stream (no answer, busy): drop the waiting session."""
     task = _prepared.get(call_id)
     if task is not None:
         _discard_unclaimed(call_id, task)
@@ -320,7 +340,9 @@ async def media_stream(websocket: WebSocket, call_id: int, token: str = ""):
             if session is None and event.kind != "start":
                 print(f"[WS] pre-session event: {event.kind}")
             if event.kind == "start" and session is None:
-                print(f"[WS] START event, stream_sid={event.stream_sid}, raw_start={event.raw.get('start', {})}")
+                print(
+                    f"[WS] START event, stream_sid={event.stream_sid}, raw_start={event.raw.get('start', {})}"
+                )
                 session = await _open_session(call_id, event.stream_sid or "", websocket)
             elif event.kind == "media" and session is not None and event.audio:
                 await session.on_audio(event.audio)
@@ -339,10 +361,9 @@ async def media_stream(websocket: WebSocket, call_id: int, token: str = ""):
         _call_modes.pop(call_id, None)
         if session is not None:
             await session.cancel()
-        _persist(call_id, session)
+        await asyncio.to_thread(_persist, call_id, session)
         _call_lead_ids.pop(call_id, None)
 
-    # A normal stop closes the stream only after the call has been saved.
     with suppress(RuntimeError, WebSocketDisconnect):
         await websocket.close()
 
@@ -354,11 +375,14 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         await websocket.send_text(message)
 
     async def end() -> None:
+        current = holder["session"]
+        await asyncio.to_thread(_persist, call_id, current, enqueue_recording=False)
+        current.recording_ready = threading.Event()
+        _queue_recording(call_id, current)
         try:
-            _persist(call_id, holder["session"])
-        except Exception as e:
-            print(f"[WS] persist error in end callback: {e}")
-        await websocket.close()
+            await websocket.close()
+        finally:
+            current.recording_ready.set()
 
     prepared = _prepared.pop(call_id, None)
     result = await prepared if prepared is not None else None
@@ -384,7 +408,9 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         return session
 
     if isinstance(result, dict) and result.get("type") == "classic":
-        session = _stream_session(result["ctx"], stream_sid, send, end, result["providers"], result["opening"])
+        session = _stream_session(
+            result["ctx"], stream_sid, send, end, result["providers"], result["opening"]
+        )
         holder["session"] = session
         await session.start()
         return session
@@ -421,7 +447,9 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
         realtime = _start_realtime(ctx)
 
     if realtime is not None:
-        ready = await _select_ready_realtime(realtime, lambda: _start_realtime(ctx or _load_context(call_id), engine="openai"))
+        ready = await _select_ready_realtime(
+            realtime, lambda: _start_realtime(ctx or _load_context(call_id), engine="openai")
+        )
         if ready is not None:
             holder["session"] = ready
             await ready.attach(stream_sid, send, end)
@@ -437,21 +465,10 @@ async def _open_session(call_id: int, stream_sid: str, websocket: WebSocket) -> 
     return session
 
 
-def _save_recording(call: Call, session) -> None:
-    """Write the call's audio next to its transcript; a failed write must not lose the rest of the call."""
-    try:
-        name = save_recording(call.id, getattr(session, "recorder", None))
-    except OSError as error:
-        print(f"[Recording] call {call.id}: could not save the recording: {error}")
-        return
-    if name:
-        call.recording_file = name
-        print(f"[Recording] call {call.id}: saved {name}")
-
-
-def _persist(call_id: int, session: VoiceSession | None) -> None:
-    """Write transcript, outcome, billing, and conversation memory once the stream closes."""
+def _persist(call_id: int, session: VoiceSession | None, *, enqueue_recording=True) -> None:
     if session is not None and session.persisted:
+        if enqueue_recording:
+            _queue_recording(call_id, session)
         return
     with SessionLocal() as db:
         call = db.get(Call, call_id)
@@ -481,18 +498,46 @@ def _persist(call_id: int, session: VoiceSession | None) -> None:
                 provider = "Gemini" if isinstance(live, GeminiLiveSession) else "OpenAI"
                 summary += f"; {provider} ${cost:.4f}"
         appointment_at = live.appointment_at() if isinstance(live, RealtimeSession) else None
-        result = CallResult(outcome=session.outcome(), summary=summary, actions=session.actions, appointment_at=appointment_at)
+        result = CallResult(
+            outcome=session.outcome(), summary=summary, actions=session.actions, appointment_at=appointment_at
+        )
         connected_seconds = session.frames_received * FRAME_MS // 1000
-        finalize_call(db, call, employee, lead, result, connected_seconds=connected_seconds, now=datetime.utcnow())
-        _save_recording(call, session)
+        finalize_call(
+            db, call, employee, lead, result, connected_seconds=connected_seconds, now=datetime.utcnow()
+        )
         db.commit()
         if session is not None:
             session.persisted = True
+            locale = (
+                {"te": "te-IN", "hi": "hi-IN", "en": "en-IN"}.get(employee.language, "te-IN")
+                if employee
+                else "te-IN"
+            )
+            session.postcall_context = (call.id, call.tenant_id, locale)
 
-    # Update per-lead conversation memory (outside the main transaction)
+    if enqueue_recording:
+        _queue_recording(call_id, session)
+
     lead_id = _call_lead_ids.pop(call_id, None)
     if session is not None and lead_id and session.turns:
         try:
             update_memory(lead_id, session.turns, session.outcome())
         except Exception as e:
             print(f"[WS] memory update error: {e}")
+
+
+def _queue_recording(call_id, session):
+    if session is None or getattr(session, "recording_submitted", False):
+        return
+    context = getattr(session, "postcall_context", None)
+    if context is None:
+        return
+    session.recording_submitted = True
+    call_id, tenant_id, locale = context
+    submit_recording(
+        call_id,
+        tenant_id,
+        getattr(session, "recorder", None),
+        locale,
+        ready=getattr(session, "recording_ready", None),
+    )

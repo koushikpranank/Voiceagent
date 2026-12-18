@@ -1,27 +1,23 @@
-"""Operational dashboard APIs used by the SUMA UI shell."""
-
 from __future__ import annotations
 
+import base64
+import io
 import os
 import secrets
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-import base64
-import io
-
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
-from sqlalchemy import extract, func, text
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import extract, func
+from sqlalchemy.exc import IntegrityError
 
 from app.db import SessionLocal
-from app.streaming.call_recorder import recording_url
-from app.streaming.recorded import BHARAT_HANDOFF_MODE
 from app.models import (
-    AIEmployee,
     ActivityLog,
+    AIEmployee,
     Appointment,
     AppointmentStatus,
     AppSetting,
@@ -39,11 +35,15 @@ from app.models import (
     TeamMember,
     WebhookEndpoint,
 )
+from app.providers import bharat
+from app.services.dial_queue import capacity_used, reserve, send_reserved, tenant_lock
+from app.streaming.call_recorder import recording_url
+from app.streaming.recorded import BHARAT_HANDOFF_MODE
 
 ops = APIRouter(prefix="/dashboard", tags=["dashboard-ops"])
 
-_playground: dict[str, list[dict[str, str]]] = {}  # "{tid}:{agent_id}" -> turns
-_campaigns_paused: dict[int, bool] = {}  # tenant_id -> bool
+_playground: dict[str, list[dict[str, str]]] = {}
+_campaigns_paused: dict[int, bool] = {}
 
 
 def _now() -> datetime:
@@ -51,7 +51,6 @@ def _now() -> datetime:
 
 
 def _utc_iso(moment: datetime | None) -> str | None:
-    """Appointment times are stored as UTC without a zone; say so, or the browser reads them as local time."""
     if moment is None:
         return None
     return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).isoformat()
@@ -59,6 +58,7 @@ def _utc_iso(moment: datetime | None) -> str | None:
 
 def _require_tid(request: Request) -> int:
     from app.auth import require_tenant_id
+
     return require_tenant_id(request)
 
 
@@ -99,7 +99,9 @@ def _campaign_progress(db, campaign: Campaign, tid: int) -> dict:
     done = q.filter(Lead.status.in_([LeadStatus.DONE, LeadStatus.FAILED])).count()
     answered = (
         db.query(Call)
-        .filter(Call.tenant_id == tid, Call.status == CallStatus.COMPLETED, Call.outcome == "appointment_booked")
+        .filter(
+            Call.tenant_id == tid, Call.status == CallStatus.COMPLETED, Call.outcome == "appointment_booked"
+        )
         .count()
         if total == 0
         else db.query(Call)
@@ -108,7 +110,11 @@ def _campaign_progress(db, campaign: Campaign, tid: int) -> dict:
         .filter((Lead.campaign_id == campaign.id) | (Lead.source == f"list:{campaign.contact_list_id or 0}"))
         .count()
     )
-    booked = db.query(Appointment).filter(Appointment.tenant_id == tid, Appointment.campaign_id == campaign.id).count()
+    booked = (
+        db.query(Appointment)
+        .filter(Appointment.tenant_id == tid, Appointment.campaign_id == campaign.id)
+        .count()
+    )
     pct = int(round((done / total) * 100)) if total else 0
     return {"contacts": total, "progress": pct, "answered": answered, "booked": booked}
 
@@ -180,49 +186,69 @@ def overview(request: Request):
         answered = db.query(Call).filter(Call.tenant_id == tid, Call.status == CallStatus.COMPLETED).count()
         booked = db.query(Call).filter(Call.tenant_id == tid, Call.outcome == "appointment_booked").count()
         booked += db.query(Appointment).filter(Appointment.tenant_id == tid).count()
-        in_flight = db.query(Call).filter(Call.tenant_id == tid, Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED])).count()
-        avg_dur = db.query(func.avg(Call.billed_seconds)).filter(Call.tenant_id == tid, Call.billed_seconds > 0).scalar() or 0
+        in_flight = (
+            db.query(Call)
+            .filter(Call.tenant_id == tid, Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED]))
+            .count()
+        )
+        avg_dur = (
+            db.query(func.avg(Call.billed_seconds))
+            .filter(Call.tenant_id == tid, Call.billed_seconds > 0)
+            .scalar()
+            or 0
+        )
         today = _now().replace(hour=0, minute=0, second=0, microsecond=0)
         peak = (
-            db.query(func.count(Call.id))
-            .filter(Call.tenant_id == tid, Call.started_at >= today)
-            .scalar()
+            db.query(func.count(Call.id)).filter(Call.tenant_id == tid, Call.started_at >= today).scalar()
             or 0
         )
         days = []
         for i in range(6, -1, -1):
             start = today - timedelta(days=i)
             end = start + timedelta(days=1)
-            placed = db.query(Call).filter(Call.tenant_id == tid, Call.started_at >= start, Call.started_at < end).count()
-            connected = db.query(Call).filter(
-                Call.tenant_id == tid,
-                Call.started_at >= start,
-                Call.started_at < end,
-                Call.status == CallStatus.COMPLETED,
-            ).count()
-            scheduled = db.query(Appointment).filter(
-                Appointment.tenant_id == tid,
-                Appointment.created_at >= start, Appointment.created_at < end
-            ).count()
-            days.append({
-                "date": start.date().isoformat(),
-                "label": start.strftime("%b %d"),
-                "placed": placed,
-                "answered": connected,
-                "scheduled": scheduled,
-            })
+            placed = (
+                db.query(Call)
+                .filter(Call.tenant_id == tid, Call.started_at >= start, Call.started_at < end)
+                .count()
+            )
+            connected = (
+                db.query(Call)
+                .filter(
+                    Call.tenant_id == tid,
+                    Call.started_at >= start,
+                    Call.started_at < end,
+                    Call.status == CallStatus.COMPLETED,
+                )
+                .count()
+            )
+            scheduled = (
+                db.query(Appointment)
+                .filter(
+                    Appointment.tenant_id == tid,
+                    Appointment.created_at >= start,
+                    Appointment.created_at < end,
+                )
+                .count()
+            )
+            days.append(
+                {
+                    "date": start.date().isoformat(),
+                    "label": start.strftime("%b %d"),
+                    "placed": placed,
+                    "answered": connected,
+                    "scheduled": scheduled,
+                }
+            )
         hourly = [0] * 24
         from app.db import engine as _db_engine
+
         _is_pg = _db_engine.dialect.name != "sqlite"
         if _is_pg:
             hour_col = extract("hour", Call.started_at)
         else:
             hour_col = func.strftime("%H", Call.started_at)
         for hour, count in (
-            db.query(hour_col, func.count(Call.id))
-            .filter(Call.tenant_id == tid)
-            .group_by(hour_col)
-            .all()
+            db.query(hour_col, func.count(Call.id)).filter(Call.tenant_id == tid).group_by(hour_col).all()
         ):
             try:
                 hourly[int(hour)] = count
@@ -232,14 +258,24 @@ def overview(request: Request):
         for status, outcome, n in (
             db.query(Call.status, Call.outcome, func.count(Call.id))
             .filter(Call.tenant_id == tid)
-            .group_by(Call.status, Call.outcome).all()
+            .group_by(Call.status, Call.outcome)
+            .all()
         ):
-            key = (outcome or status.value if status else "unknown")
+            key = outcome or status.value if status else "unknown"
             outcomes[str(key)] += n
-        campaigns = [_serialize_campaign(db, c, tid) for c in db.query(Campaign).filter(Campaign.tenant_id == tid).order_by(Campaign.id.desc()).limit(8)]
+        campaigns = [
+            _serialize_campaign(db, c, tid)
+            for c in db.query(Campaign)
+            .filter(Campaign.tenant_id == tid)
+            .order_by(Campaign.id.desc())
+            .limit(8)
+        ]
         next_appt = (
             db.query(Appointment)
-            .filter(Appointment.tenant_id == tid, Appointment.status.in_([AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED]))
+            .filter(
+                Appointment.tenant_id == tid,
+                Appointment.status.in_([AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED]),
+            )
             .order_by(Appointment.scheduled_at.asc())
             .first()
         )
@@ -253,10 +289,10 @@ def overview(request: Request):
             .count()
         )
         emp = _first_emp(db, tid)
-        from app.dashboard import _auto_call_active, _auto_call_stats
+        from app.services.dial_queue import status as dial_status
 
         plivo = bool(os.getenv("PLIVO_AUTH_ID"))
-        tid_stats = _auto_call_stats.get(tid, {"total_dialed": 0, "remaining": 0})
+        tid_stats = dial_status(tid)
         return {
             "kpis": {
                 "contacts": leads,
@@ -275,7 +311,11 @@ def overview(request: Request):
             "outcomes": dict(outcomes),
             "campaigns": campaigns,
             "pipeline": {
-                "plivo": {"ok": plivo, "label": "Plivo SIP Trunk" if plivo else "Mock telephony", "rtt_ms": 38 if plivo else 4},
+                "plivo": {
+                    "ok": plivo,
+                    "label": "Plivo SIP Trunk" if plivo else "Mock telephony",
+                    "rtt_ms": 38 if plivo else 4,
+                },
                 "stt": {"ok": bool(os.getenv("OPENAI_API_KEY")), "label": "OpenAI Whisper STT", "ms": 210},
                 "llm": {"ok": bool(os.getenv("OPENAI_API_KEY")), "label": "GPT-4o-mini", "ms": 380},
                 "tts": {"ok": True, "label": "Piper TTS Telugu", "ms": 120},
@@ -286,9 +326,11 @@ def overview(request: Request):
                 "phone": next_appt.phone,
                 "when": _utc_iso(next_appt.scheduled_at),
                 "notes": next_appt.notes,
-            } if next_appt else None,
+            }
+            if next_appt
+            else None,
             "appointments_today": remaining_today,
-            "autocall": {"active": _auto_call_active.get(tid, False), **tid_stats, "paused": _campaigns_paused.get(tid, False)},
+            "autocall": {**tid_stats, "paused": _campaigns_paused.get(tid, False)},
             "cluster": {"version": "2.4.12", "node": "AP-TG-HYD-01", "healthy": True},
         }
 
@@ -301,13 +343,32 @@ def search(request: Request, q: str = ""):
         return {"campaigns": [], "leads": [], "calls": [], "agents": []}
     like = f"%{q}%"
     with SessionLocal() as db:
-        campaigns = db.query(Campaign).filter(Campaign.tenant_id == tid, Campaign.name.ilike(like)).limit(8).all()
-        leads = db.query(Lead).filter(Lead.tenant_id == tid, (Lead.name.ilike(like)) | (Lead.phone_e164.ilike(like))).limit(8).all()
-        agents = db.query(AIEmployee).filter(AIEmployee.tenant_id == tid, AIEmployee.name.ilike(like)).limit(8).all()
-        calls = db.query(Call).filter(Call.tenant_id == tid, (Call.outcome.ilike(like)) | (Call.summary.ilike(like))).limit(8).all()
+        campaigns = (
+            db.query(Campaign).filter(Campaign.tenant_id == tid, Campaign.name.ilike(like)).limit(8).all()
+        )
+        leads = (
+            db.query(Lead)
+            .filter(Lead.tenant_id == tid, (Lead.name.ilike(like)) | (Lead.phone_e164.ilike(like)))
+            .limit(8)
+            .all()
+        )
+        agents = (
+            db.query(AIEmployee)
+            .filter(AIEmployee.tenant_id == tid, AIEmployee.name.ilike(like))
+            .limit(8)
+            .all()
+        )
+        calls = (
+            db.query(Call)
+            .filter(Call.tenant_id == tid, (Call.outcome.ilike(like)) | (Call.summary.ilike(like)))
+            .limit(8)
+            .all()
+        )
         return {
             "campaigns": [{"id": c.id, "name": c.name, "status": c.status.value} for c in campaigns],
-            "leads": [{"id": l.id, "name": l.name, "phone": l.phone_e164, "status": l.status.value} for l in leads],
+            "leads": [
+                {"id": l.id, "name": l.name, "phone": l.phone_e164, "status": l.status.value} for l in leads
+            ],
             "agents": [{"id": a.id, "name": a.name, "language": a.language} for a in agents],
             "calls": [{"id": c.id, "status": c.status.value, "outcome": c.outcome} for c in calls],
         }
@@ -317,11 +378,30 @@ def search(request: Request, q: str = ""):
 def notifications(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        failed = db.query(Call).filter(Call.tenant_id == tid, Call.status == CallStatus.FAILED).order_by(Call.id.desc()).limit(5).all()
-        logs = db.query(ActivityLog).filter(ActivityLog.tenant_id == tid).order_by(ActivityLog.id.desc()).limit(8).all()
+        failed = (
+            db.query(Call)
+            .filter(Call.tenant_id == tid, Call.status == CallStatus.FAILED)
+            .order_by(Call.id.desc())
+            .limit(5)
+            .all()
+        )
+        logs = (
+            db.query(ActivityLog)
+            .filter(ActivityLog.tenant_id == tid)
+            .order_by(ActivityLog.id.desc())
+            .limit(8)
+            .all()
+        )
         items = []
         for c in failed:
-            items.append({"id": f"call-{c.id}", "title": f"Call #{c.id} failed", "body": c.outcome or "failed", "kind": "error"})
+            items.append(
+                {
+                    "id": f"call-{c.id}",
+                    "title": f"Call #{c.id} failed",
+                    "body": c.outcome or "failed",
+                    "kind": "error",
+                }
+            )
         for log in logs:
             items.append({"id": f"log-{log.id}", "title": log.action, "body": log.detail, "kind": "info"})
         return {"items": items[:10], "unread": len(items)}
@@ -336,24 +416,125 @@ def list_campaigns(request: Request):
 
 
 class BharatGreetingRequest(BaseModel):
+    model_config = ConfigDict(protected_namespaces=("model_validate", "model_dump"))
+
     text: str = Field(min_length=1, max_length=600)
-    voice: Literal["padmavathi", "venkatesh"]
+    voice: Literal["padmavathi", "venkatesh", "srinivas", "bhavana", "promotion_reference"] | None = None
+    locale: Literal["te-IN", "en-IN", "hi-IN"] = "te-IN"
+    model_version: str | None = Field(default=None, min_length=1, max_length=300)
+    profile_id: str | None = Field(default=None, pattern=bharat.PROFILE_ID_PATTERN)
+    profile_version: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def select_voice(self):
+        if self.profile_id:
+            if self.voice or self.profile_version is None:
+                raise ValueError("Choose a saved profile and version, or select a stock voice.")
+        elif not self.voice or self.profile_version is not None:
+            raise ValueError("Choose a saved profile and version, or select a stock voice.")
+        return self
 
 
+@ops.get("/api/bharat-profiles", response_model=list[bharat.VoiceProfile])
+async def list_bharat_profiles(request: Request, response: Response):
+    tid = _require_tid(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    return await bharat.list_profiles(bharat.profile_api_key(tid))
+
+
+@ops.get("/api/bharat-profiles/{profile_id}/sample")
+async def preview_bharat_profile(
+    request: Request, profile_id: str = Path(pattern=bharat.PROFILE_ID_PATTERN), version: int = Query(ge=1),
+):
+    tid = _require_tid(request)
+    raw = await bharat.profile_sample(profile_id, version, bharat.profile_api_key(tid))
+    return Response(raw, media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+
+
+@ops.post("/api/bharat-greetings/preview", status_code=201)
 @ops.post("/api/bharat-greetings", status_code=201)
 async def generate_bharat_greeting(request: Request, body: BharatGreetingRequest):
-    from app.providers.bharat import synthesize_greeting
+    from app.config import get_settings
 
     tid = _require_tid(request)
     greeting = body.text.strip()
     if not greeting or "{{" in greeting or "}}" in greeting:
         raise HTTPException(422, "Enter one greeting for all contacts, without placeholders.")
-    pcm = await synthesize_greeting(greeting, body.voice)
+    profile = None
+    api_key = None
+    version = body.model_version
+    if body.profile_id:
+        api_key = bharat.profile_api_key(tid)
+        if not version:
+            profile = await bharat.get_profile(body.profile_id, body.profile_version, api_key)
+            version = profile.model_version
+    else:
+        version = version or get_settings().bharat_model_version
+        if not version:
+            raise HTTPException(
+                503, "Set VA_BHARAT_MODEL_VERSION or provide the exact model_version for a pinned preview."
+            )
+    key = bharat.cache_key(greeting, body.locale, body.profile_id or body.voice, version,
+                           profile_version=body.profile_version)
     with SessionLocal() as db:
-        clip = BharatGreeting(tenant_id=tid, text=greeting, voice=body.voice, pcm=pcm)
+        clip = db.query(BharatGreeting).filter_by(tenant_id=tid, cache_key=key).first()
+        if clip:
+            return _greeting_result(clip, True)
+    if body.profile_id:
+        profile = profile or await bharat.get_profile(body.profile_id, body.profile_version, api_key)
+        if profile.locale != body.locale or profile.model_version != version:
+            raise HTTPException(409, "This Bharat profile's locale or model changed. Refresh the voice list.")
+        pcm = await bharat.synthesize_profile(greeting, profile, api_key)
+    else:
+        pcm = await bharat.synthesize_greeting(greeting, body.voice, body.locale, version)
+    with SessionLocal() as db:
+        clip = BharatGreeting(
+            tenant_id=tid,
+            text=greeting,
+            voice=profile.source_voice if profile else body.voice,
+            pcm=pcm,
+            locale=body.locale,
+            model_version=version,
+            profile_id=profile.id if profile else None,
+            profile_version=profile.version if profile else None,
+            profile_name=profile.display_name if profile else None,
+            cache_key=key,
+            approved=False,
+        )
         db.add(clip)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            clip = db.query(BharatGreeting).filter_by(tenant_id=tid, cache_key=key).one()
+            return _greeting_result(clip, True)
+        return _greeting_result(clip, False)
+
+
+def _greeting_result(clip, cache_hit):
+    return {
+        "id": clip.id,
+        "voice": clip.voice,
+        "locale": clip.locale,
+        "model_version": clip.model_version,
+        "profile": clip.profile_reference,
+        "duration_seconds": len(clip.pcm) / 16000,
+        "approved": clip.approved,
+        "cache_hit": cache_hit,
+        "audio_url": f"/dashboard/api/bharat-greetings/{clip.id}/audio",
+    }
+
+
+@ops.post("/api/bharat-greetings/{greeting_id}/approve")
+def approve_bharat_greeting(request: Request, greeting_id: int):
+    tid = _require_tid(request)
+    with SessionLocal() as db:
+        clip = db.query(BharatGreeting).filter_by(id=greeting_id, tenant_id=tid).first()
+        if clip is None:
+            raise HTTPException(404, "Greeting not found")
+        clip.approved = True
         db.commit()
-        return {"id": clip.id, "voice": clip.voice, "duration_seconds": len(pcm) / 16000}
+        return _greeting_result(clip, True)
 
 
 @ops.get("/api/bharat-greetings/{greeting_id}/audio")
@@ -365,20 +546,26 @@ def preview_bharat_greeting(request: Request, greeting_id: int):
         clip = db.get(BharatGreeting, greeting_id)
         if clip is None or clip.tenant_id != tid:
             raise HTTPException(404, "Greeting not found.")
-        return Response(wav_bytes(clip.pcm), media_type="audio/wav", headers={"Cache-Control": "private, no-store"})
+        return Response(
+            wav_bytes(clip.pcm), media_type="audio/wav", headers={"Cache-Control": "private, no-store"}
+        )
 
 
 @ops.post("/api/campaigns")
 def create_campaign(request: Request, payload: dict):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        emp = db.get(AIEmployee, payload.get("employee_id")) if payload.get("employee_id") else _first_emp(db, tid)
+        emp = (
+            db.get(AIEmployee, payload.get("employee_id"))
+            if payload.get("employee_id")
+            else _first_emp(db, tid)
+        )
         language = str(payload.get("language") or "te")
         greeting = str(payload.get("greeting") or "")
         config = payload.get("config") or {}
         if not isinstance(config, dict):
             return {"error": "Campaign configuration must be an object."}
-        config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
+        config = {key: value for key, value in config.items() if key not in ("bharat_greeting_id", "bharat_profile")}
         clip_id = payload.get("bharat_greeting_id")
         handoff = payload.get("bharat_handoff", False)
         if not isinstance(handoff, bool) or (handoff and clip_id is None):
@@ -389,11 +576,13 @@ def create_campaign(request: Request, payload: dict):
             if type(clip_id) is not int or language != "te":
                 return {"error": "Choose a generated Bharat greeting for a Telugu campaign."}
             clip = db.get(BharatGreeting, clip_id)
-            if clip is None or clip.tenant_id != tid or clip.text != greeting.strip():
+            if clip is None or clip.tenant_id != tid or not clip.approved or clip.text != greeting.strip():
                 return {"error": "Generate and preview the current greeting before saving."}
             if emp is None or emp.tenant_id != tid:
                 return {"error": "Select a voice agent for this campaign."}
             config["bharat_greeting_id"] = clip.id
+            if clip.profile_id:
+                config["bharat_profile"] = clip.profile_reference
             config["mode"] = BHARAT_HANDOFF_MODE if handoff else "recorded_audio"
             greeting = clip.text
         c = Campaign(
@@ -444,6 +633,7 @@ def campaign_share_link(request: Request, campaign_id: int):
         if not c:
             return {"error": "Campaign not found"}
         from app.report import share_link
+
         return {"name": c.name, **share_link("c", tid, c.id)}
 
 
@@ -455,6 +645,7 @@ def employee_share_link(request: Request, employee_id: int):
         if not emp:
             return {"error": "Agent not found"}
         from app.report import share_link
+
         return {"name": emp.name, **share_link("a", tid, emp.id)}
 
 
@@ -471,7 +662,10 @@ def patch_campaign(request: Request, campaign_id: int, payload: dict):
         if not isinstance(handoff, bool) or (handoff and clip_id is None):
             return {"error": "Live handoff requires a saved Bharat greeting."}
         if clip_id is not None:
-            if payload.get("language", c.language) != "te" or str(payload.get("greeting", c.greeting)).strip() != c.greeting:
+            if (
+                payload.get("language", c.language) != "te"
+                or str(payload.get("greeting", c.greeting)).strip() != c.greeting
+            ):
                 return {"error": "The greeting and language are fixed to the saved Bharat audio."}
             if "employee_id" in payload:
                 emp = db.get(AIEmployee, payload["employee_id"]) if payload["employee_id"] else None
@@ -481,16 +675,30 @@ def patch_campaign(request: Request, campaign_id: int, payload: dict):
             config = payload.get("config", current_config) or {}
             if not isinstance(config, dict):
                 return {"error": "Campaign configuration must be an object."}
-            config = {key: value for key, value in config.items() if key != "bharat_greeting_id"}
+            config = {key: value for key, value in config.items() if key not in ("bharat_greeting_id", "bharat_profile")}
             if config.get("mode") == BHARAT_HANDOFF_MODE:
                 config.pop("mode")
             if clip_id is not None:
-                config.update(bharat_greeting_id=clip_id, mode=BHARAT_HANDOFF_MODE if handoff else "recorded_audio")
+                config.update(
+                    bharat_greeting_id=clip_id, mode=BHARAT_HANDOFF_MODE if handoff else "recorded_audio"
+                )
+                if "bharat_profile" in current_config:
+                    config["bharat_profile"] = current_config["bharat_profile"]
             c.config = config
         for field in (
-            "name", "objective", "language", "region", "greeting", "objections",
-            "concurrency", "window_start", "window_end", "max_retries",
-            "retry_interval_hours", "contact_list_id", "employee_id",
+            "name",
+            "objective",
+            "language",
+            "region",
+            "greeting",
+            "objections",
+            "concurrency",
+            "window_start",
+            "window_end",
+            "max_retries",
+            "retry_interval_hours",
+            "contact_list_id",
+            "employee_id",
         ):
             if field in payload:
                 value = payload[field]
@@ -517,8 +725,7 @@ def pause_campaign(request: Request, campaign_id: int):
         c = db.query(Campaign).filter(Campaign.id == campaign_id, Campaign.tenant_id == tid).first()
         if not c:
             return {"error": "Campaign not found"}
-        # Only this campaign stops: the dialer skips contacts of campaigns that aren't running,
-        # so the agent stays free for its other campaigns.
+
         c.status = CampaignStatus.PAUSED
         _log(db, tid, "campaign.paused", c.name)
         db.commit()
@@ -562,41 +769,38 @@ def launch_campaign(request: Request, campaign_id: int):
                 if c.greeting:
                     emp.script = c.greeting + "\n\n" + (emp.script or "")
                 emp.language = c.language or emp.language
-            # The owner wants campaigns to call at any hour, like Excel campaigns already do.
+
             emp.window_start, emp.window_end = FULL_DAY
-        # A launch (or relaunch) starts the campaign afresh so EVERY contact can be
-        # called again — earlier runs leave them done/failed or at max attempts, which
-        # is what produced "no contacts to call" on a relaunch. Re-queue the campaign's
-        # contacts by any linkage (its contact list, its campaign id, or a campaign:<id>
-        # source), resetting attempts so they get dialled again. Do-not-call contacts are
-        # always left untouched.
+
         lead_match = (Lead.campaign_id == c.id) | (Lead.source == f"campaign:{c.id}")
         if c.contact_list_id:
             lead_match = lead_match | (Lead.source == f"list:{c.contact_list_id}")
-        updates = {"status": LeadStatus.NEW, "campaign_id": c.id, "next_attempt_at": _now(),
-                   "attempts": 0, "last_called_at": None}
+        updates = {
+            "status": LeadStatus.NEW,
+            "campaign_id": c.id,
+            "next_attempt_at": _now(),
+            "attempts": 0,
+            "last_called_at": None,
+        }
         if bharat_campaign and emp:
             updates["employee_id"] = emp.id
-        requeued = db.query(Lead).filter(
-            Lead.tenant_id == tid, lead_match, Lead.status != LeadStatus.DNC
-        ).update(updates, synchronize_session=False)
-        queued = requeued or db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
-        warning = explain_wait("no_contacts") if not queued else dial_blocker(db, emp, datetime.now(timezone.utc))
+        requeued = (
+            db.query(Lead)
+            .filter(Lead.tenant_id == tid, lead_match, Lead.status != LeadStatus.DNC)
+            .update(updates, synchronize_session=False)
+        )
+        queued = (
+            requeued or db.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
+        )
+        warning = (
+            explain_wait("no_contacts") if not queued else dial_blocker(db, emp, datetime.now(timezone.utc))
+        )
         _log(db, tid, "campaign.launched", c.name)
         db.commit()
 
-    from app.dashboard import _auto_call_active, _auto_call_stats
-    import threading
-    if not _auto_call_active.get(tid):
-        _auto_call_active[tid] = True
-        from app.dashboard import _auto_call_loop
-        t = threading.Thread(target=_auto_call_loop, args=(tid,), daemon=True)
-        t.start()
-        with SessionLocal() as db2:
-            remaining = db2.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
-        result = {"status": "started", "remaining": remaining}
-    else:
-        result = {"status": "already_running"}
+    from app.services.dial_queue import set_enabled
+
+    result = set_enabled(tid, True)
     return {"ok": True, "autocall": result, "warning": warning}
 
 
@@ -604,7 +808,9 @@ def launch_campaign(request: Request, campaign_id: int):
 def list_contact_lists(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        rows = db.query(ContactList).filter(ContactList.tenant_id == tid).order_by(ContactList.id.desc()).all()
+        rows = (
+            db.query(ContactList).filter(ContactList.tenant_id == tid).order_by(ContactList.id.desc()).all()
+        )
         return [
             {
                 "id": r.id,
@@ -636,6 +842,7 @@ def create_contact_list(request: Request, payload: dict):
 @ops.post("/api/contact-lists/{list_id}/leads")
 def add_leads_to_list(request: Request, list_id: int, payload: dict):
     from app.dashboard import _to_e164
+
     tid = _require_tid(request)
 
     items = payload.get("leads") or []
@@ -651,17 +858,21 @@ def add_leads_to_list(request: Request, list_id: int, payload: dict):
                 continue
             if db.query(Lead).filter(Lead.tenant_id == tid, Lead.phone_e164 == phone).first():
                 continue
-            db.add(Lead(
-                tenant_id=tid,
-                employee_id=emp.id if emp else 1,
-                phone_e164=phone,
-                name=item.get("name"),
-                status=LeadStatus.NEW,
-                source=f"list:{cl.id}",
-                next_attempt_at=_now(),
-            ))
+            db.add(
+                Lead(
+                    tenant_id=tid,
+                    employee_id=emp.id if emp else 1,
+                    phone_e164=phone,
+                    name=item.get("name"),
+                    status=LeadStatus.NEW,
+                    source=f"list:{cl.id}",
+                    next_attempt_at=_now(),
+                )
+            )
             added += 1
-        cl.contact_count = db.query(Lead).filter(Lead.tenant_id == tid, Lead.source == f"list:{cl.id}").count() + added
+        cl.contact_count = (
+            db.query(Lead).filter(Lead.tenant_id == tid, Lead.source == f"list:{cl.id}").count() + added
+        )
         _log(db, tid, "contacts.added", f"{added} to {cl.name}")
         db.commit()
         return {"added": added, "list_id": cl.id, "contact_count": cl.contact_count}
@@ -679,27 +890,44 @@ def list_employees(request: Request):
             audio = extra.pop("audio_greeting", None)
             audio_meta = None
             if audio and audio.get("data"):
-                audio_meta = {"filename": audio.get("filename", ""), "size": audio.get("size", 0), "content_type": audio.get("content_type", "")}
-            out.append({
-                "id": e.id,
-                "name": e.name,
-                "language": e.language,
-                "script": e.script,
-                "voice_tier": e.voice_tier.value if e.voice_tier else "standard",
-                "max_concurrency": min(5, e.max_concurrency or 5),
-                "paused": e.paused,
-                "phone_number": e.phone_number,
-                "window_start": e.window_start.strftime("%H:%M") if e.window_start else "09:00",
-                "window_end": e.window_end.strftime("%H:%M") if e.window_end else "20:00",
-                "max_attempts": e.max_attempts,
-                **extra,
-                "audio_greeting": audio_meta,
-            })
+                audio_meta = {
+                    "filename": audio.get("filename", ""),
+                    "size": audio.get("size", 0),
+                    "content_type": audio.get("content_type", ""),
+                }
+            out.append(
+                {
+                    "id": e.id,
+                    "name": e.name,
+                    "language": e.language,
+                    "script": e.script,
+                    "voice_tier": e.voice_tier.value if e.voice_tier else "standard",
+                    "max_concurrency": min(5, e.max_concurrency or 5),
+                    "paused": e.paused,
+                    "phone_number": e.phone_number,
+                    "window_start": e.window_start.strftime("%H:%M") if e.window_start else "09:00",
+                    "window_end": e.window_end.strftime("%H:%M") if e.window_end else "20:00",
+                    "max_attempts": e.max_attempts,
+                    **extra,
+                    "audio_greeting": audio_meta,
+                }
+            )
         return out
 
 
-_AGENT_EXTRA_KEYS = ("greeting", "speech_rate", "pitch", "archetype", "dialect", "guardrails",
-                     "voice_gender", "temperature", "speaking_style", "language_style", "agent_mode")
+_AGENT_EXTRA_KEYS = (
+    "greeting",
+    "speech_rate",
+    "pitch",
+    "archetype",
+    "dialect",
+    "guardrails",
+    "voice_gender",
+    "temperature",
+    "speaking_style",
+    "language_style",
+    "agent_mode",
+)
 
 
 def _clamp(value, low: float, high: float, fallback: float) -> float:
@@ -710,7 +938,6 @@ def _clamp(value, low: float, high: float, fallback: float) -> float:
 
 
 def _agent_extras(payload: dict) -> dict:
-    """The voice and personality settings present in a save request, validated."""
     out = {key: payload[key] for key in _AGENT_EXTRA_KEYS if key in payload}
     if "greeting" in out:
         out["greeting"] = str(out["greeting"] or "").strip()
@@ -720,7 +947,12 @@ def _agent_extras(payload: dict) -> dict:
         out["temperature"] = _clamp(out["temperature"], 0.3, 1.2, 0.85)
     if "voice_gender" in out and out["voice_gender"] not in ("female", "male"):
         out["voice_gender"] = "female"
-    if "speaking_style" in out and out["speaking_style"] not in ("humanized", "professional", "casual", "energetic"):
+    if "speaking_style" in out and out["speaking_style"] not in (
+        "humanized",
+        "professional",
+        "casual",
+        "energetic",
+    ):
         out["speaking_style"] = "humanized"
     if "language_style" in out and out["language_style"] not in ("natural_mix", "pure", "english_heavy"):
         out["language_style"] = "natural_mix"
@@ -730,7 +962,6 @@ def _agent_extras(payload: dict) -> dict:
 
 
 def _apply_agent_rules(e: AIEmployee, payload: dict) -> str | None:
-    """Concurrency, retries and calling window from a save request. Returns an error message if invalid."""
     from datetime import time as dtime
 
     def hhmm(value) -> dtime:
@@ -756,10 +987,12 @@ def _apply_agent_rules(e: AIEmployee, payload: dict) -> str | None:
 @ops.post("/api/employees")
 def create_employee(request: Request, payload: dict):
     from datetime import time as dtime
+
     tid = _require_tid(request)
 
     with SessionLocal() as db:
         from app.models import VoiceTier
+
         tier_str = str(payload.get("voice_tier") or "standard")
         try:
             tier = VoiceTier(tier_str)
@@ -805,7 +1038,6 @@ def create_employee(request: Request, payload: dict):
 
 @ops.patch("/api/employees/{employee_id}")
 def patch_employee(request: Request, employee_id: int, payload: dict):
-    from datetime import time as dtime
     tid = _require_tid(request)
 
     with SessionLocal() as db:
@@ -823,6 +1055,7 @@ def patch_employee(request: Request, employee_id: int, payload: dict):
             return {"error": error}
         if "voice_tier" in payload:
             from app.models import VoiceTier
+
             try:
                 e.voice_tier = VoiceTier(payload["voice_tier"])
             except ValueError:
@@ -839,10 +1072,26 @@ def patch_employee(request: Request, employee_id: int, payload: dict):
         return {"ok": True}
 
 
-_MAX_AUDIO_BYTES = 5 * 1024 * 1024  # 5 MB
-_AUDIO_TYPES = {"audio/mpeg", "audio/wav", "audio/ogg", "audio/webm", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/x-wav"}
-_EXT_TO_CT = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".webm": "audio/webm",
-              ".m4a": "audio/x-m4a", ".aac": "audio/aac", ".mp4": "audio/mp4"}
+_MAX_AUDIO_BYTES = 5 * 1024 * 1024
+_AUDIO_TYPES = {
+    "audio/mpeg",
+    "audio/wav",
+    "audio/ogg",
+    "audio/webm",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/x-wav",
+}
+_EXT_TO_CT = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".webm": "audio/webm",
+    ".m4a": "audio/x-m4a",
+    ".aac": "audio/aac",
+    ".mp4": "audio/mp4",
+}
 
 
 @ops.post("/api/employees/{employee_id}/audio")
@@ -969,7 +1218,9 @@ def mark_booked(request: Request, call_id: int, payload: dict | None = None):
         lead = db.get(Lead, call.lead_id) if call.lead_id else None
         cf = call.captured_fields or {}
         when = payload.get("scheduled_at")
-        scheduled = datetime.fromisoformat(when.replace("Z", "+00:00")) if when else _now() + timedelta(hours=24)
+        scheduled = (
+            datetime.fromisoformat(when.replace("Z", "+00:00")) if when else _now() + timedelta(hours=24)
+        )
         appt = Appointment(
             tenant_id=tid,
             call_id=call.id,
@@ -1005,13 +1256,16 @@ def transfer_call(request: Request, call_id: int, payload: dict | None = None):
 def pause_all(request: Request):
     tid = _require_tid(request)
     _campaigns_paused[tid] = True
-    from app.dashboard import _auto_call_active
-    _auto_call_active[tid] = False
+    from app.services.dial_queue import set_enabled
+
+    set_enabled(tid, False)
     with SessionLocal() as db:
-        db.query(Campaign).filter(Campaign.tenant_id == tid, Campaign.status == CampaignStatus.RUNNING).update(
-            {"status": CampaignStatus.PAUSED}, synchronize_session=False
+        db.query(Campaign).filter(
+            Campaign.tenant_id == tid, Campaign.status == CampaignStatus.RUNNING
+        ).update({"status": CampaignStatus.PAUSED}, synchronize_session=False)
+        db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).update(
+            {"paused": True}, synchronize_session=False
         )
-        db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).update({"paused": True}, synchronize_session=False)
         _log(db, tid, "campaigns.pause_all", "Emergency pause")
         db.commit()
     return {"ok": True, "paused": True}
@@ -1025,20 +1279,14 @@ def resume_all(request: Request):
         db.query(Campaign).filter(Campaign.tenant_id == tid, Campaign.status == CampaignStatus.PAUSED).update(
             {"status": CampaignStatus.RUNNING}, synchronize_session=False
         )
-        db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).update({"paused": False}, synchronize_session=False)
+        db.query(AIEmployee).filter(AIEmployee.tenant_id == tid).update(
+            {"paused": False}, synchronize_session=False
+        )
         _log(db, tid, "campaigns.resume_all", "Resume")
         db.commit()
-    from app.dashboard import _auto_call_active, _auto_call_stats, _auto_call_loop
-    import threading
-    if not _auto_call_active.get(tid):
-        _auto_call_active[tid] = True
-        t = threading.Thread(target=_auto_call_loop, args=(tid,), daemon=True)
-        t.start()
-        with SessionLocal() as db2:
-            remaining = db2.query(Lead).filter(Lead.tenant_id == tid, Lead.status == LeadStatus.NEW).count()
-        result = {"status": "started", "remaining": remaining}
-    else:
-        result = {"status": "already_running"}
+    from app.services.dial_queue import set_enabled
+
+    result = set_enabled(tid, True)
     return {"ok": True, "paused": False, "autocall": result}
 
 
@@ -1046,7 +1294,13 @@ def resume_all(request: Request):
 def list_appointments(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        rows = db.query(Appointment).filter(Appointment.tenant_id == tid).order_by(Appointment.scheduled_at.desc()).limit(500).all()
+        rows = (
+            db.query(Appointment)
+            .filter(Appointment.tenant_id == tid)
+            .order_by(Appointment.scheduled_at.desc())
+            .limit(500)
+            .all()
+        )
         call_ids = {a.call_id for a in rows if a.call_id}
         calls = {c.id: c for c in db.query(Call).filter(Call.id.in_(call_ids))} if call_ids else {}
         return [
@@ -1110,15 +1364,32 @@ def patch_appointment(appointment_id: int, payload: dict):
 def list_knowledge(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        rows = db.query(KnowledgeDoc).filter(KnowledgeDoc.tenant_id == tid).order_by(KnowledgeDoc.id.desc()).all()
-        return [{"id": r.id, "title": r.title, "content": r.content, "created_at": r.created_at.isoformat() if r.created_at else None} for r in rows]
+        rows = (
+            db.query(KnowledgeDoc)
+            .filter(KnowledgeDoc.tenant_id == tid)
+            .order_by(KnowledgeDoc.id.desc())
+            .all()
+        )
+        return [
+            {
+                "id": r.id,
+                "title": r.title,
+                "content": r.content,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
 
 
 @ops.post("/api/knowledge")
 def create_knowledge(request: Request, payload: dict):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        doc = KnowledgeDoc(tenant_id=tid, title=str(payload.get("title") or "Untitled"), content=str(payload.get("content") or ""))
+        doc = KnowledgeDoc(
+            tenant_id=tid,
+            title=str(payload.get("title") or "Untitled"),
+            content=str(payload.get("content") or ""),
+        )
         db.add(doc)
         _log(db, tid, "knowledge.created", doc.title)
         db.commit()
@@ -1165,9 +1436,21 @@ def save_flow(payload: dict):
 def list_webhooks(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        rows = db.query(WebhookEndpoint).filter(WebhookEndpoint.tenant_id == tid).order_by(WebhookEndpoint.id.desc()).all()
+        rows = (
+            db.query(WebhookEndpoint)
+            .filter(WebhookEndpoint.tenant_id == tid)
+            .order_by(WebhookEndpoint.id.desc())
+            .all()
+        )
         return [
-            {"id": r.id, "name": r.name, "url": r.url, "events": r.events or [], "active": r.active, "secret": r.secret}
+            {
+                "id": r.id,
+                "name": r.name,
+                "url": r.url,
+                "events": r.events or [],
+                "active": r.active,
+                "secret": r.secret,
+            }
             for r in rows
         ]
 
@@ -1219,7 +1502,9 @@ def list_team(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
         rows = db.query(TeamMember).filter(TeamMember.tenant_id == tid).order_by(TeamMember.id).all()
-        return [{"id": r.id, "name": r.name, "email": r.email, "role": r.role, "active": r.active} for r in rows]
+        return [
+            {"id": r.id, "name": r.name, "email": r.email, "role": r.role, "active": r.active} for r in rows
+        ]
 
 
 @ops.post("/api/team")
@@ -1257,9 +1542,21 @@ def patch_team(member_id: int, payload: dict):
 def list_activity(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        rows = db.query(ActivityLog).filter(ActivityLog.tenant_id == tid).order_by(ActivityLog.id.desc()).limit(200).all()
+        rows = (
+            db.query(ActivityLog)
+            .filter(ActivityLog.tenant_id == tid)
+            .order_by(ActivityLog.id.desc())
+            .limit(200)
+            .all()
+        )
         return [
-            {"id": r.id, "actor": r.actor, "action": r.action, "detail": r.detail, "created_at": r.created_at.isoformat() if r.created_at else None}
+            {
+                "id": r.id,
+                "actor": r.actor,
+                "action": r.action,
+                "detail": r.detail,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
             for r in rows
         ]
 
@@ -1269,12 +1566,16 @@ def get_settings(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
         key = _tenant_setting_key(tid, "org")
-        stored = _setting(db, key, {
-            "org_name": "Suma Enterprise",
-            "cluster": "Production cluster",
-            "timezone": "Asia/Kolkata",
-            "caller_id": os.getenv("VA_CALLER_ID", ""),
-        })
+        stored = _setting(
+            db,
+            key,
+            {
+                "org_name": "Suma Enterprise",
+                "cluster": "Production cluster",
+                "timezone": "Asia/Kolkata",
+                "caller_id": os.getenv("VA_CALLER_ID", ""),
+            },
+        )
         return {
             **stored,
             "plivo_configured": bool(os.getenv("PLIVO_AUTH_ID")),
@@ -1289,7 +1590,9 @@ def save_settings(request: Request, payload: dict):
     with SessionLocal() as db:
         key = _tenant_setting_key(tid, "org")
         current = _setting(db, key, {})
-        current.update({k: v for k, v in payload.items() if k in ("org_name", "cluster", "timezone", "caller_id")})
+        current.update(
+            {k: v for k, v in payload.items() if k in ("org_name", "cluster", "timezone", "caller_id")}
+        )
         _put_setting(db, key, current)
         _log(db, tid, "settings.updated", "org")
         db.commit()
@@ -1301,13 +1604,17 @@ def get_integrations(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
         key = _tenant_setting_key(tid, "integrations")
-        stored = _setting(db, key, {
-            "telephony": {"provider": "plivo", "enabled": bool(os.getenv("PLIVO_AUTH_ID"))},
-            "stt": {"provider": "whisper", "enabled": bool(os.getenv("OPENAI_API_KEY"))},
-            "llm": {"provider": "gpt-4o-mini", "enabled": bool(os.getenv("OPENAI_API_KEY"))},
-            "tts": {"provider": "piper", "enabled": True},
-            "crm": {"provider": "none", "enabled": False, "endpoint": ""},
-        })
+        stored = _setting(
+            db,
+            key,
+            {
+                "telephony": {"provider": "plivo", "enabled": bool(os.getenv("PLIVO_AUTH_ID"))},
+                "stt": {"provider": "whisper", "enabled": bool(os.getenv("OPENAI_API_KEY"))},
+                "llm": {"provider": "gpt-4o-mini", "enabled": bool(os.getenv("OPENAI_API_KEY"))},
+                "tts": {"provider": "piper", "enabled": True},
+                "crm": {"provider": "none", "enabled": False, "endpoint": ""},
+            },
+        )
         return stored
 
 
@@ -1326,7 +1633,6 @@ def save_integrations(request: Request, payload: dict):
 
 @ops.post("/api/generate-prompt")
 def generate_prompt(request: Request, payload: dict):
-    """Auto-generate a humanized system prompt from a brief description."""
     _require_tid(request)
     brief = str(payload.get("brief") or "").strip()
     if not brief:
@@ -1383,6 +1689,7 @@ def generate_prompt(request: Request, payload: dict):
         return {"error": "OpenAI API key not configured"}
     try:
         from openai import OpenAI
+
         client = OpenAI(api_key=key)
         resp = client.chat.completions.create(
             model="gpt-4o-mini",
@@ -1420,14 +1727,16 @@ def playground(request: Request, payload: dict):
     booked = "అపాయింట్" in reply or "appointment" in reply.lower() or "11:30" in reply
     if booked:
         with SessionLocal() as db:
-            db.add(Appointment(
-                tenant_id=tid,
-                contact_name="Playground caller",
-                phone="",
-                scheduled_at=_now() + timedelta(hours=22),
-                notes=message,
-                status=AppointmentStatus.SCHEDULED,
-            ))
+            db.add(
+                Appointment(
+                    tenant_id=tid,
+                    contact_name="Playground caller",
+                    phone="",
+                    scheduled_at=_now() + timedelta(hours=22),
+                    notes=message,
+                    status=AppointmentStatus.SCHEDULED,
+                )
+            )
             db.commit()
     return {"reply": reply, "turns": history, "booked": booked}
 
@@ -1447,7 +1756,12 @@ def _openai_reply(api_key: str, message: str, prior: list[dict[str, str]]) -> st
     from openai import OpenAI
 
     client = OpenAI(api_key=api_key)
-    messages = [{"role": "system", "content": "You are Suma, a concise Telugu voice agent. Max 25 words. Use honorifics గారు/అండి. Speak natural Tenglish: Telugu grammar with everyday English words mixed in (టైమ్, రేట్, ప్లాట్, సైట్ విజిట్, బుక్, కన్ఫర్మ్, కాల్). Never use formal Telugu where people say the English word."}]
+    messages = [
+        {
+            "role": "system",
+            "content": "You are Suma, a concise Telugu voice agent. Max 25 words. Use honorifics గారు/అండి. Speak natural Tenglish: Telugu grammar with everyday English words mixed in (టైమ్, రేట్, ప్లాట్, సైట్ విజిట్, బుక్, కన్ఫర్మ్, కాల్). Never use formal Telugu where people say the English word.",
+        }
+    ]
     for t in prior[-8:]:
         messages.append({"role": "user" if t["role"] == "caller" else "assistant", "content": t["text"]})
     messages.append({"role": "user", "content": message})
@@ -1456,10 +1770,10 @@ def _openai_reply(api_key: str, message: str, prior: list[dict[str, str]]) -> st
 
 
 @ops.post("/api/employees/{employee_id}/single-call")
-async def employee_single_call(request: Request, employee_id: int, payload: dict):
-    """Dispatch a single outbound call from a specific voice agent."""
+def employee_single_call(request: Request, employee_id: int, payload: dict):
     from app.dashboard import _to_e164
     from app.streaming.ws import set_call_mode
+
     tid = _require_tid(request)
 
     phone_raw = str(payload.get("phone") or "").strip()
@@ -1475,6 +1789,7 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
         return {"error": "Invalid phone number — use 10-digit mobile or E.164 format"}
 
     import os
+
     from app.config import get_settings
     from app.models import Call, CallDirection, CallStatus, LedgerEntry, LedgerKind
     from app.services.billing import balance_paise
@@ -1483,20 +1798,20 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
     auth_id = os.getenv("PLIVO_AUTH_ID")
     if auth_id:
         from app.providers.plivo import PlivoTelephony
+
         telephony = PlivoTelephony(auth_id, os.environ["PLIVO_AUTH_TOKEN"], public_url=settings.public_url)
     else:
         from app.providers.mock import MockTelephony
+
         telephony = MockTelephony()
 
     with SessionLocal() as db:
+        tenant_lock(db, tid)
         emp = db.query(AIEmployee).filter(AIEmployee.id == employee_id, AIEmployee.tenant_id == tid).first()
         if not emp:
             return {"error": "Employee not found"}
 
-        active = db.query(Call).filter(
-            Call.tenant_id == tid,
-            Call.status.in_([CallStatus.DIALING, CallStatus.CONNECTED]),
-        ).count()
+        active = capacity_used(db, tid)
         if active >= 5:
             return {"error": "This account already has five active calls"}
 
@@ -1505,16 +1820,18 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
             emp_extra = extras.get(str(emp.id), {})
             greeting = emp_extra.get("greeting", "")
 
-        # Ensure employee has a caller ID (phone_number field); use env var or fallback mock
         if not emp.phone_number:
             emp.phone_number = os.getenv("VA_CALLER_ID") or "+911234567890"
 
-        # Ensure tenant has credits (auto-top-up 1 000 credits in dev/mock mode)
         if balance_paise(db, tid) <= 0:
-            db.add(LedgerEntry(
-                tenant_id=tid, kind=LedgerKind.TOPUP,
-                amount_paise=100_000, note="auto-topup",
-            ))
+            db.add(
+                LedgerEntry(
+                    tenant_id=tid,
+                    kind=LedgerKind.TOPUP,
+                    amount_paise=100_000,
+                    note="auto-topup",
+                )
+            )
             db.flush()
 
         lead = Lead(
@@ -1530,7 +1847,6 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
         db.add(lead)
         db.flush()
 
-        # Create the call record immediately — bypass scheduler window/balance checks
         now = _now()
         call = Call(
             tenant_id=tid,
@@ -1547,25 +1863,19 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
                 "greeting": greeting,
             },
         )
-        db.add(call)
-        db.flush()
-
+        job = reserve(db, lead, call, now)
         set_call_mode(call.id, mode)
 
         callback_url = f"{settings.public_url}/v1/plivo/status/{call.id}"
-        result = telephony.dial(phone, emp.phone_number, callback_url, custom_field=str(call.id))
+        result = send_reserved(db, job, telephony, phone, emp.phone_number, callback_url)
 
-        call.provider_call_id = result.provider_call_id or None
-        lead.attempts += 1
-        lead.last_called_at = now
-        if result.accepted:
-            lead.status = LeadStatus.CALLING
-        else:
-            call.status = CallStatus.REFUSED
-            lead.status = LeadStatus.QUEUED
-
-        _log(db, tid, "single_call.dialed",
-             f"{name or phone} ({mode}) → {result.provider_call_id or 'mock'}", actor="dashboard")
+        _log(
+            db,
+            tid,
+            "single_call.dialed",
+            f"{name or phone} ({mode}) → {result.provider_call_id or 'mock'}",
+            actor="dashboard",
+        )
         db.commit()
 
         return {
@@ -1581,7 +1891,7 @@ async def employee_single_call(request: Request, employee_id: int, payload: dict
         }
 
 
-EXCEL_CAMPAIGN_LINES = 5  # hard maximum simultaneous calls per employee
+EXCEL_CAMPAIGN_LINES = 5
 
 
 @ops.post("/api/employees/{employee_id}/excel-campaign")
@@ -1593,10 +1903,11 @@ async def employee_excel_campaign(
     mode: str = Form("ai_agent"),
     greeting: str = Form(""),
 ):
-    """Upload an Excel/CSV file and launch a bulk call campaign from a specific voice agent."""
     import openpyxl
+
     from app.dashboard import _to_e164
     from app.models import Campaign, CampaignStatus
+
     tid = _require_tid(request)
 
     with SessionLocal() as db:
@@ -1607,9 +1918,9 @@ async def employee_excel_campaign(
     content = await file.read()
     filename = file.filename or "upload.xlsx"
 
-    # Support CSV fallback
     if filename.lower().endswith(".csv"):
         import csv
+
         rows_raw = list(csv.reader(content.decode("utf-8", errors="replace").splitlines()))
     else:
         wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
@@ -1621,7 +1932,11 @@ async def employee_excel_campaign(
 
     headers = [str(h).strip().lower() for h in rows_raw[0]]
     phone_col = next(
-        (i for i, h in enumerate(headers) if any(w in h for w in ("phone", "mobile", "number", "contact", "ph"))),
+        (
+            i
+            for i, h in enumerate(headers)
+            if any(w in h for w in ("phone", "mobile", "number", "contact", "ph"))
+        ),
         0,
     )
     name_col = next((i for i, h in enumerate(headers) if "name" in h), None)
@@ -1666,7 +1981,11 @@ async def employee_excel_campaign(
                 skipped += 1
                 continue
             seen.add(phone)
-            name = str(row[name_col]).strip() if name_col is not None and len(row) > name_col and row[name_col] else None
+            name = (
+                str(row[name_col]).strip()
+                if name_col is not None and len(row) > name_col and row[name_col]
+                else None
+            )
             if name and name.lower() in ("name", "none", ""):
                 name = None
             existing = db.query(Lead).filter(Lead.tenant_id == tid, Lead.phone_e164 == phone).first()
@@ -1674,62 +1993,84 @@ async def employee_excel_campaign(
                 if existing.status == LeadStatus.DNC:
                     skipped += 1
                     continue
-                # Known from an earlier list or test call: queue it again for this campaign instead of dropping it.
-                existing.employee_id, existing.campaign_id, existing.source = employee_id, c.id, f"list:{cl.id}"
+
+                existing.employee_id, existing.campaign_id, existing.source = (
+                    employee_id,
+                    c.id,
+                    f"list:{cl.id}",
+                )
                 existing.status, existing.attempts, existing.last_called_at = LeadStatus.NEW, 0, None
                 existing.next_attempt_at = _now()
                 existing.name = name or existing.name
                 added += 1
                 continue
-            db.add(Lead(
-                tenant_id=tid,
-                employee_id=employee_id,
-                phone_e164=phone,
-                name=name,
-                status=LeadStatus.NEW,
-                source=f"list:{cl.id}",
-                campaign_id=c.id,
-                next_attempt_at=_now(),
-            ))
+            db.add(
+                Lead(
+                    tenant_id=tid,
+                    employee_id=employee_id,
+                    phone_e164=phone,
+                    name=name,
+                    status=LeadStatus.NEW,
+                    source=f"list:{cl.id}",
+                    campaign_id=c.id,
+                    next_attempt_at=_now(),
+                )
+            )
             added += 1
 
         cl.contact_count = added
-        _log(db, tid, "excel_campaign.launched", f"{campaign_name}: {added} contacts, {skipped} skipped", actor="dashboard")
+        _log(
+            db,
+            tid,
+            "excel_campaign.launched",
+            f"{campaign_name}: {added} contacts, {skipped} skipped",
+            actor="dashboard",
+        )
         db.commit()
         campaign_id = c.id
 
-    # Ensure prerequisites for dispatch_due (phone_number, credits, unpaused, window)
     if added > 0:
         import os
         from datetime import time as dtime
+
         from app.models import LedgerEntry, LedgerKind
         from app.services.billing import balance_paise
+
         with SessionLocal() as db2:
-            emp2 = db2.query(AIEmployee).filter(AIEmployee.id == employee_id, AIEmployee.tenant_id == tid).first()
+            emp2 = (
+                db2.query(AIEmployee)
+                .filter(AIEmployee.id == employee_id, AIEmployee.tenant_id == tid)
+                .first()
+            )
             if emp2:
                 if not emp2.phone_number:
                     emp2.phone_number = os.getenv("VA_CALLER_ID") or "+911234567890"
                 if balance_paise(db2, tid) <= 0:
-                    db2.add(LedgerEntry(
-                        tenant_id=tid, kind=LedgerKind.TOPUP,
-                        amount_paise=100_000, note="auto-topup",
-                    ))
+                    db2.add(
+                        LedgerEntry(
+                            tenant_id=tid,
+                            kind=LedgerKind.TOPUP,
+                            amount_paise=100_000,
+                            note="auto-topup",
+                        )
+                    )
                 emp2.paused = False
                 emp2.max_concurrency = min(5, max(emp2.max_concurrency, EXCEL_CAMPAIGN_LINES))
-                # Widen calling window to full day for user-triggered campaigns
+
                 emp2.window_start = dtime(0, 0)
                 emp2.window_end = dtime(23, 59)
                 db2.commit()
 
-    # Kick auto-call loop for this tenant
-    from app.dashboard import _auto_call_active, _auto_call_loop
-    import threading
-    if not _auto_call_active.get(tid) and added > 0:
-        _auto_call_active[tid] = True
-        t = threading.Thread(target=_auto_call_loop, args=(tid,), daemon=True)
-        t.start()
+    from app.services.dial_queue import set_enabled
 
-    warning = None if added else "no new contacts found in the file (only blanks, invalid numbers or Do-Not-Call numbers)"
+    if added > 0:
+        set_enabled(tid, True)
+
+    warning = (
+        None
+        if added
+        else "no new contacts found in the file (only blanks, invalid numbers or Do-Not-Call numbers)"
+    )
     return {"ok": True, "campaign_id": campaign_id, "added": added, "skipped": skipped, "warning": warning}
 
 
@@ -1737,18 +2078,38 @@ async def employee_excel_campaign(
 def analytics(request: Request):
     tid = _require_tid(request)
     with SessionLocal() as db:
-        by_status = dict(db.query(Call.status, func.count(Call.id)).filter(Call.tenant_id == tid).group_by(Call.status).all())
-        by_outcome = dict(db.query(Call.outcome, func.count(Call.id)).filter(Call.tenant_id == tid).group_by(Call.outcome).all())
+        by_status = dict(
+            db.query(Call.status, func.count(Call.id))
+            .filter(Call.tenant_id == tid)
+            .group_by(Call.status)
+            .all()
+        )
+        by_outcome = dict(
+            db.query(Call.outcome, func.count(Call.id))
+            .filter(Call.tenant_id == tid)
+            .group_by(Call.outcome)
+            .all()
+        )
         by_day = []
         today = _now().replace(hour=0, minute=0, second=0, microsecond=0)
         for i in range(13, -1, -1):
             start = today - timedelta(days=i)
             end = start + timedelta(days=1)
-            by_day.append({
-                "date": start.date().isoformat(),
-                "calls": db.query(Call).filter(Call.tenant_id == tid, Call.started_at >= start, Call.started_at < end).count(),
-                "booked": db.query(Appointment).filter(Appointment.tenant_id == tid, Appointment.created_at >= start, Appointment.created_at < end).count(),
-            })
+            by_day.append(
+                {
+                    "date": start.date().isoformat(),
+                    "calls": db.query(Call)
+                    .filter(Call.tenant_id == tid, Call.started_at >= start, Call.started_at < end)
+                    .count(),
+                    "booked": db.query(Appointment)
+                    .filter(
+                        Appointment.tenant_id == tid,
+                        Appointment.created_at >= start,
+                        Appointment.created_at < end,
+                    )
+                    .count(),
+                }
+            )
         return {
             "by_status": {k.value if hasattr(k, "value") else str(k): v for k, v in by_status.items()},
             "by_outcome": {str(k or "none"): v for k, v in by_outcome.items()},
