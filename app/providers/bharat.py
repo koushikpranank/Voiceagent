@@ -8,12 +8,13 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from app.config import get_settings
 
@@ -57,6 +58,59 @@ def admission(url, limit, threshold, recovery):
     return Admission(limit, threshold, recovery)
 
 
+class TuningFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Prosody(TuningFields):
+    pace: float | None = Field(None, ge=0.8, le=1.5)
+    pitch: float | None = Field(None, ge=-4, le=4)
+    volume: float | None = Field(None, ge=-12, le=6)
+
+
+class Pacing(TuningFields):
+    pause_ms: int | None = Field(None, ge=60, le=500)
+    sentence_gap_ms: int | None = Field(None, ge=60, le=500)
+    breath_fillers: int | None = Field(None, ge=0, le=2)
+
+
+class Style(TuningFields):
+    tone: Literal["original", "deep_clear", "sweet_call"] | None = None
+    warmth: float | None = Field(None, ge=-6, le=6)
+    emphasis: float | None = Field(None, ge=-6, le=6)
+    brightness: float | None = Field(None, ge=-6, le=6)
+    compression: int | None = Field(None, ge=0, le=100)
+
+
+class Pronunciation(TuningFields):
+    word: str = Field(min_length=1, max_length=60)
+    say_as: str = Field(min_length=1, max_length=80)
+
+
+class ProfileTuning(TuningFields):
+    prosody: Prosody | None = None
+    pacing: Pacing | None = None
+    style: Style | None = None
+    pronunciation_rules: list[Pronunciation] | None = Field(None, max_length=24)
+    vocabulary_overrides: dict[str, str] | None = Field(None, max_length=24)
+
+    @model_validator(mode="after")
+    def validate_vocabulary(self):
+        vocabulary = self.vocabulary_overrides or {}
+        for word, say_as in vocabulary.items():
+            Pronunciation(word=word, say_as=say_as)
+        if len(set(vocabulary) | {rule.word for rule in self.pronunciation_rules or []}) > 24:
+            raise ValueError("Use at most 24 combined pronunciation and vocabulary rules.")
+        return self
+
+    def overrides(self) -> dict:
+        return {
+            kind: value
+            for kind, value in self.model_dump(exclude_none=True).items()
+            if value or kind in {"pronunciation_rules", "vocabulary_overrides"}
+        }
+
+
 class VoiceProfile(BaseModel):
     model_config = ConfigDict(protected_namespaces=("model_validate", "model_dump"))
 
@@ -74,6 +128,8 @@ class VoiceProfile(BaseModel):
     prosody: dict[str, float]
     pacing: dict[str, int | None]
     style: dict[str, str | float]
+    pronunciation_rules: list[Pronunciation] = Field(default_factory=list)
+    vocabulary_overrides: dict[str, str] = Field(default_factory=dict)
 
 
 _profile_list = TypeAdapter(list[VoiceProfile])
@@ -86,12 +142,14 @@ def profile_api_key(tenant_id: int) -> str:
     return key
 
 
-def cache_key(text, locale, voice_id, model_version, *, profile_version=None):
+def cache_key(text, locale, voice_id, model_version, *, profile_version=None, tuning=None):
     identity = [text.strip(), locale, voice_id, model_version]
     if profile_version is not None:
         identity.extend(["saved-profile", profile_version])
+    if tuning:
+        identity.append(tuning)
     return hashlib.sha256(
-        json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode()
+        json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
@@ -139,9 +197,12 @@ async def _request(path, *, method="POST", api_key=None, params=None, payload=No
                     files=files,
                     data=form,
                 ) as response:
+                    if response.status_code == 403 and api_key is not None:
+                        failed = False
+                        raise HTTPException(403, "The linked Bharat key lacks permission for this action.")
                     if response.status_code == 422:
                         failed = False
-                        raise HTTPException(422, "Bharat rejected the text, locale, voice or audio.")
+                        raise HTTPException(422, "Bharat rejected the text or voice settings. Check pronunciation and vocabulary spellings.")
                     if response.status_code in (404, 409) and api_key is not None:
                         failed = False
                         detail = "Bharat profile or sample is unavailable." if response.status_code == 404 else "The saved Bharat voice is unavailable or has changed. Refresh the voice list."
@@ -234,12 +295,22 @@ async def profile_sample(profile_id: str, version: int, api_key: str) -> bytes:
     return raw
 
 
-async def synthesize_profile(text: str, profile: VoiceProfile, api_key: str) -> bytes:
+async def save_profile(api_key: str, *, profile_id: str | None, payload: dict) -> VoiceProfile:
+    path = f"/v1/profiles/{profile_id}" if profile_id else "/v1/profiles"
+    raw, _ = await _request(path, method="PUT" if profile_id else "POST", api_key=api_key, payload=payload)
+    try:
+        return VoiceProfile.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(502, "Bharat returned invalid saved-voice settings.") from None
+
+
+async def synthesize_profile(text: str, profile: VoiceProfile, api_key: str, tuning: dict | None = None) -> bytes:
     raw, headers = await _request("/v1/tts/standard", api_key=api_key, payload={
         "text": text,
         "profile_id": profile.id,
+        "profile_version": profile.version,
         "language_code": profile.locale,
-        "overrides": {"audio": {"sample_rate": 8000, "output_format": "wav"}},
+        "overrides": {**(tuning or {}), "audio": {"sample_rate": 8000, "output_format": "wav"}},
     })
     if (headers.get("X-Profile-ID") != profile.id
             or headers.get("X-Profile-Version") != str(profile.version)

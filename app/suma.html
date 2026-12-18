@@ -896,6 +896,7 @@ async function renderAllCampaigns() {
                 ${c.config?.bharat_greeting_id ? `
                   <div class="text-[11px] text-on-surface-variant mt-1">${c.config.mode==='bharat_handoff' ? 'Bharat Voice AI · Press 1 for live AI' : 'Bharat Voice AI · Prerecorded'}</div>
                   ${c.config.bharat_profile ? `<div class="text-[11px] text-on-surface-variant">${esc(c.config.bharat_profile.name)} · v${Number(c.config.bharat_profile.version)}</div>` : ''}
+                  ${c.config.bharat_profile?.tuning ? '<div class="text-[11px] text-on-surface-variant">Campaign voice tuning applied</div>' : ''}
                   <audio class="mt-1 h-8 w-48 max-w-full" controls preload="none" aria-label="Saved Bharat greeting" src="/dashboard/api/bharat-greetings/${Number(c.config.bharat_greeting_id)}/audio"></audio>
                 ` : ''}
               </td>
@@ -1093,6 +1094,7 @@ function _renderWizard() {
             ${profile ? `
               <div class="text-[12px] text-on-surface-variant" id="wBharatProfileSettings">${esc(_wBharatSettings(profile))}</div>
               ${profile.sample_ready ? `<audio class="w-full" controls preload="none" aria-label="Saved Bharat profile sample" src="/dashboard/api/bharat-profiles/${encodeURIComponent(profile.id)}/sample?version=${Number(profile.version)}"></audio>` : ''}
+              ${_wBharatTuningEditor(profile)}
             ` : ''}
             <div id="wBharatStatus" class="text-[12px] text-on-surface-variant" role="status" aria-live="polite">${d.bharatClip ? 'Preview ready. This audio will be saved with the campaign.' : ''}</div>
             <button type="button" id="wBharatApprove" class="btn-secondary" onclick="_wApproveBharatGreeting()" ${!d.bharatClip || d.bharatApproved ? 'disabled' : ''}>${d.bharatApproved ? 'Greeting approved' : 'Approve greeting'}</button>
@@ -1266,6 +1268,7 @@ function _wSetGreetingSource(source) {
 function _wChangeBharatVoice(voice) {
   _wCollect();
   _wizard.data.bharatVoice = voice;
+  _wizard.data.bharatTuning = null;
   _wClearBharatPreview();
   _renderWizard();
 }
@@ -1282,11 +1285,160 @@ function _wBharatSettings(profile) {
   return `${tone} · ${pace}× pace · ${pitch} st pitch · ${volume} dB volume`;
 }
 
+const bharatTuningInputs = {
+  prosody: [
+    ['pace', 'Pace (×)', 0.8, 1.5, 'any'], ['pitch', 'Pitch (semitones)', -4, 4, 'any'],
+    ['volume', 'Volume (dB)', -12, 6, 'any'],
+  ],
+  pacing: [
+    ['pause_ms', 'Pause (ms)', 60, 500, 1], ['sentence_gap_ms', 'Sentence gap (ms)', 60, 500, 1],
+    ['breath_fillers', 'Breath fillers', 0, 2, 1],
+  ],
+  style: [
+    ['warmth', 'Warmth (dB)', -6, 6, 'any'], ['emphasis', 'Emphasis (dB)', -6, 6, 'any'],
+    ['brightness', 'Brightness (dB)', -6, 6, 'any'], ['compression', 'Compression (%)', 0, 100, 1],
+  ],
+};
+
+function _wBharatTuningDefaults(profile) {
+  const defaults = {tone: profile.style.tone};
+  for(const [group, controls] of Object.entries(bharatTuningInputs)) {
+    for(const [key] of controls) defaults[key] = String(profile[group][key] ?? '');
+  }
+  defaults.pronunciation_rules = (profile.pronunciation_rules || []).map(({word, say_as}) => `${word} = ${say_as}`).join('\n');
+  defaults.vocabulary_overrides = Object.entries(profile.vocabulary_overrides || {}).map(([word, spoken]) => `${word} = ${spoken}`).join('\n');
+  return defaults;
+}
+
+function _wBharatTuningEditor(profile) {
+  const draft = _wizard.data.bharatTuning;
+  const values = draft || _wBharatTuningDefaults(profile);
+  const fields = (group) => bharatTuningInputs[group].map(([key, label, min, max, step]) => `
+    <label class="block text-[12px]">${label}
+      <input class="input mt-1" type="number" name="${key}" min="${min}" max="${max}" step="${step}" value="${esc(values[key])}" ${key.endsWith('_ms') ? 'placeholder="Profile default"' : ''}>
+    </label>
+  `).join('');
+  return `
+    <details class="border border-surface-container-high rounded-lg p-3" ${draft ? 'open' : ''}>
+      <summary class="cursor-pointer font-semibold text-[12px]">Tune this Bharat voice</summary>
+      <form id="wBharatTuning" class="space-y-3 mt-3" oninput="_wChangeBharatTuning()" onsubmit="return false">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">${fields('prosody')}${fields('pacing')}</div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <label class="block text-[12px]">Tone
+            <select name="tone" class="select mt-1">
+              ${Object.entries({original:'Original',sweet_call:'Sweet and clear',deep_clear:'Deep and clear'}).map(([key,label]) => `<option value="${key}" ${key===values.tone?'selected':''}>${label}</option>`).join('')}
+            </select>
+          </label>
+          ${fields('style')}
+        </div>
+        <p class="text-[12px] text-on-surface-variant">For each rule, enter one <code>word = say as</code> pair per line. Use up to 24 rules across both fields.</p>
+        <div class="grid sm:grid-cols-2 gap-2">
+          <label class="block text-[12px]">Pronunciation rules
+            <textarea name="pronunciation_rules" class="textarea mt-1" rows="3" maxlength="3500">${esc(values.pronunciation_rules)}</textarea>
+          </label>
+          <label class="block text-[12px]">Vocabulary overrides
+            <textarea name="vocabulary_overrides" class="textarea mt-1" rows="3" maxlength="3500">${esc(values.vocabulary_overrides)}</textarea>
+          </label>
+        </div>
+      </form>
+      <div class="flex flex-wrap items-end gap-2 mt-3">
+        <button class="btn-ghost" type="button" onclick="_wResetBharatTuning()">Reset to profile</button>
+        <label class="text-[12px]">New profile name
+          <input id="wBharatCopyName" class="input mt-1" maxlength="100" autocomplete="off">
+        </label>
+        <label class="text-[12px]">Saved profile use case
+          <select id="wBharatUseCase" class="select mt-1">
+            ${Object.entries({call_agent:'Call agent',promotional:'Promotional',narration:'Narration',general:'General'}).map(([key,label]) => `<option value="${key}" ${key===profile.use_case?'selected':''}>${label}</option>`).join('')}
+          </select>
+        </label>
+        <button class="btn-secondary" type="button" onclick="_wSaveBharatVoice(false, this)">Save as new profile</button>
+        ${profile.is_custom ? '<button class="btn-secondary" type="button" onclick="_wSaveBharatVoice(true, this)">Save new version</button>' : ''}
+      </div>
+      <p id="wBharatTuningStatus" class="text-[12px] text-on-surface-variant mt-2" role="status"></p>
+    </details>`;
+}
+
+function _wChangeBharatTuning() {
+  _wizard.data.bharatTuning = Object.fromEntries(new FormData($('wBharatTuning')));
+  _wClearBharatPreview();
+}
+
+function _wResetBharatTuning() {
+  _wCollect();
+  _wizard.data.bharatTuning = null;
+  _wClearBharatPreview();
+  _renderWizard();
+  $('wBharatTuning').closest('details').open = true;
+}
+
+function _wBharatTuningPayload(profile) {
+  const form = $('wBharatTuning');
+  if(!form.reportValidity()) throw new Error('Check the highlighted voice setting.');
+  const values = Object.fromEntries(new FormData(form));
+  const defaults = _wBharatTuningDefaults(profile);
+  const tuning = {};
+  for(const [group, controls] of Object.entries(bharatTuningInputs)) {
+    const changed = controls.filter(([key]) => values[key] !== '' && Number(values[key]) !== Number(defaults[key] || NaN));
+    if(changed.length) tuning[group] = Object.fromEntries(changed.map(([key]) => [key, Number(values[key])]));
+  }
+  if(values.tone !== defaults.tone) tuning.style = {...tuning.style, tone:values.tone};
+  for(const key of ['pronunciation_rules', 'vocabulary_overrides']) {
+    if(values[key].trim() === defaults[key].trim()) continue;
+    const entries = values[key].split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+      const pair = line.split('=').map(part => part.trim());
+      if(pair.length !== 2 || !pair[0] || !pair[1] || pair[0].length > 60 || pair[1].length > 80) {
+        throw new Error('Use one word = say as pair per line, with up to 60 and 80 characters respectively.');
+      }
+      return pair;
+    });
+    if(entries.length > 24) throw new Error('Use up to 24 pronunciation and vocabulary rules.');
+    tuning[key] = key === 'pronunciation_rules' ? entries.map(([word, say_as]) => ({word, say_as})) : Object.fromEntries(entries);
+  }
+  return tuning;
+}
+
+function _wBharatError(result, fallback) {
+  if(typeof result.detail === 'string') return result.detail;
+  if(Array.isArray(result.detail)) return result.detail.map(error => error.msg).join(' ');
+  return result.error || fallback;
+}
+
+async function _wSaveBharatVoice(update, button) {
+  _wCollect();
+  const profile = _wSelectedBharatProfile();
+  const status = $('wBharatTuningStatus');
+  const name = $('wBharatCopyName').value.trim();
+  const useCase = $('wBharatUseCase').value !== profile.use_case ? $('wBharatUseCase').value : undefined;
+  let tuning;
+  try { tuning = _wBharatTuningPayload(profile); }
+  catch(error) { status.textContent = error.message; return; }
+  if(!update && !name) { status.textContent = 'Enter a name for the new profile.'; return; }
+  if(update && !useCase && !Object.keys(tuning).length) { status.textContent = 'Change a setting before saving a new version.'; return; }
+  const payload = update ? {expected_version:profile.version, tuning, use_case:useCase}
+    : {source_profile_id:profile.id, source_version:profile.version, name, tuning, use_case:useCase};
+  const inputs = button.closest('details').querySelectorAll('input, select, textarea, button');
+  inputs.forEach(input => {input.disabled = true;});
+  const result = await api(update ? `/api/bharat-profiles/${encodeURIComponent(profile.id)}` : '/api/bharat-profiles',
+    {method:update?'PUT':'POST', body:JSON.stringify(payload)});
+  inputs.forEach(input => {input.disabled = false;});
+  if(result.id) _wizardBharatProfiles = [..._wizardBharatProfiles.filter(voice => voice.id !== result.id), result];
+  if(!status.isConnected) return;
+  if(!result.id) { status.textContent = _wBharatError(result, 'Could not save the profile.'); return; }
+  _wCollect();
+  _wizard.data.bharatVoice = result.id;
+  _wizard.data.bharatTuning = null;
+  _wClearBharatPreview();
+  _renderWizard();
+  toast(`Saved ${result.display_name} v${result.version} in Bharat. Generate a preview for this campaign.`);
+}
+
 async function _wLoadBharatProfiles() {
   if(_wizardBharatLoading) return;
   _wCollect();
   _wizardBharatLoading = true;
   _renderWizard();
+  const priorVersion = _wSelectedBharatProfile()?.version;
+  const priorId = _wSelectedBharatProfile()?.id;
   const result = await api('/api/bharat-profiles');
   _wizardBharatLoading = false;
   _wizardBharatError = Array.isArray(result) ? '' : (result.detail || result.error || 'Could not load saved Bharat voices.');
@@ -1294,6 +1446,7 @@ async function _wLoadBharatProfiles() {
   if(route() !== 'create-campaign' || _wizard.step !== 4 || !_wizard.data.bharatEnabled) return;
   _wCollect();
   const selected = _wSelectedBharatProfile();
+  if(priorId !== selected?.id || priorVersion !== selected?.version) _wizard.data.bharatTuning = null;
   const saved = _wizard.data.bharatProfile;
   if(_wizard.data.bharatClip && (saved?.id !== selected?.id || saved?.version !== selected?.version)) {
     _wClearBharatPreview();
@@ -1328,15 +1481,19 @@ async function _wGenerateBharatGreeting() {
     status.textContent = 'Enter a Telugu greeting of 1–600 characters.';
     return;
   }
+  let tuning;
+  try { tuning = profile ? _wBharatTuningPayload(profile) : undefined; }
+  catch(error) { status.textContent = error.message; return; }
+  const draft = data.bharatTuning;
   _wClearBharatPreview();
   button.disabled = true;
   status.textContent = 'Generating Telugu audio…';
-  const voiceOptions = profile ? {profile_id:profile.id, profile_version:profile.version, model_version:profile.model_version} : {voice};
+  const voiceOptions = profile ? {profile_id:profile.id, profile_version:profile.version, model_version:profile.model_version, tuning} : {voice};
   const result = await api('/api/bharat-greetings', {method:'POST', body:JSON.stringify({text, ...voiceOptions})});
   button.disabled = false;
-  if(!status.isConnected || $('wGreeting').value.trim() !== text || $('wBharatVoice').value !== voice || _wSelectedBharatProfile()?.version !== profile?.version) return;
+  if(!status.isConnected || data.bharatTuning !== draft || $('wGreeting').value.trim() !== text || $('wBharatVoice').value !== voice || _wSelectedBharatProfile()?.version !== profile?.version) return;
   if(!result.id) {
-    status.textContent = typeof result.detail === 'string' ? result.detail : (result.error || 'Could not generate the greeting.');
+    status.textContent = _wBharatError(result, 'Could not generate the greeting.');
     return;
   }
   data.bharatClip = result.id;
@@ -1395,7 +1552,7 @@ async function _wizardSubmit() {
   if(!d.name.trim()) { toast('Campaign name required', false); return; }
   if(!_wBharatReady()) return;
   const isDraft = $('wSaveDraft')?.checked;
-  const {bharatEnabled, bharatHandoff, bharatClip, bharatVoice, bharatProfile, bharatApproved, ...campaign} = d;
+  const {bharatEnabled, bharatHandoff, bharatClip, bharatVoice, bharatProfile, bharatApproved, bharatTuning, ...campaign} = d;
   const payload = {...campaign, status:'draft', apply_to_leads:true,
     bharat_greeting_id: bharatEnabled ? bharatClip : null, bharat_handoff: Boolean(bharatHandoff)};
   const submit = $('wSubmitButton');
@@ -2419,7 +2576,7 @@ async function showTranscript(id) {
         <div>
           <h3 class="font-bold">Call Transcript</h3>
           <p class="text-[12px] text-on-surface-variant">${esc(call.name||'—')} · ${esc(call.phone||'—')}</p>
-          ${call.bharat_profile ? `<p class="text-[12px] text-on-surface-variant">Bharat greeting · ${esc(call.bharat_profile.name)} v${Number(call.bharat_profile.version)}</p>` : ''}
+          ${call.bharat_profile ? `<p class="text-[12px] text-on-surface-variant">Bharat greeting · ${esc(call.bharat_profile.name)} v${Number(call.bharat_profile.version)}${call.bharat_profile.tuning ? ' · Campaign voice tuning' : ''}</p>` : ''}
         </div>
         <button onclick="hideModal()" class="p-1 hover:bg-surface-container-low rounded-lg"><span class="material-symbols-outlined">close</span></button>
       </div>

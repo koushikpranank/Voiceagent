@@ -43,6 +43,8 @@ In **Create Campaign**, select Telugu, a contact list, and an agent with a calle
 
 Choose **Bharat Voice AI · Press 1 for live AI** to play the saved greeting first and continue with Gemini Live or OpenAI Realtime on the same call. Include the keypad instructions in the greeting. An early 1 is queued until the greeting ends. A 2 or no response ends the call without starting a live AI session. This mode uses the configured realtime provider and its voice. If Gemini fails during setup and OpenAI is configured, Voiceagent tries OpenAI. Call History combines the greeting, keypress, and live transcript, with outcome `live_unavailable` if neither live connection can start.
 
+Expand **Tune this Bharat voice** to change pace, pitch, volume, pauses, sentence gaps, breath fillers, tone, EQ, compression, pronunciation rules or vocabulary for a campaign. Generate and approve a new preview after editing. **Save as new profile** copies the voice into the linked Bharat workspace. **Save new version** updates a custom profile using its selected revision. These two actions require a SUMA workspace admin and a linked Bharat operator or admin key. Use Bharat's partner API version `374cf4a` or newer for version-pinned synthesis.
+
 ## Compliance note
 
 Before placing real calls in India you need DLT registration, DND/NDNC screening against the official registry, recorded consent for each list, and legal review. The code enforces the checks it can; the rest is a process requirement.

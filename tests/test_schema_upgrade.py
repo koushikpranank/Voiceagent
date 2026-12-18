@@ -16,11 +16,14 @@ def test_existing_database_gains_greeting_metadata_and_durable_queue(monkeypatch
     db.init_db()
     db.init_db()
     columns = {c["name"] for c in inspect(engine).get_columns("bharat_greetings")}
-    assert {"locale", "model_version", "cache_key", "approved", "profile_id", "profile_version", "profile_name"} <= columns
+    assert {"locale", "model_version", "cache_key", "approved", "profile_id", "profile_version", "profile_name",
+            "profile_tuning"} <= columns
     assert {"dial_jobs", "dial_queue_states", "call_secondary_transcripts"} <= set(
         inspect(engine).get_table_names()
     )
     with engine.connect() as connection:
-        row = connection.execute(text("SELECT locale,model_version,approved,profile_id,profile_version FROM bharat_greetings")).one()
-        assert row == ("te-IN", "legacy", 0, None, None)
+        row = connection.execute(text(
+            "SELECT locale,model_version,approved,profile_id,profile_version,profile_tuning FROM bharat_greetings"
+        )).one()
+        assert row == ("te-IN", "legacy", 0, None, None, None)
     engine.dispose()

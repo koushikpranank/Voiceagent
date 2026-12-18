@@ -43,6 +43,7 @@ def _ensure_columns() -> None:
         ("bharat_greetings", "profile_id", "VARCHAR(64)"),
         ("bharat_greetings", "profile_version", "INTEGER"),
         ("bharat_greetings", "profile_name", "VARCHAR(100)"),
+        ("bharat_greetings", "profile_tuning", "JSON"),
         ("bharat_greetings", "cache_key", "VARCHAR(64)"),
         ("bharat_greetings", "approved", "BOOLEAN NOT NULL DEFAULT FALSE"),
     )

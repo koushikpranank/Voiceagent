@@ -424,13 +424,14 @@ class BharatGreetingRequest(BaseModel):
     model_version: str | None = Field(default=None, min_length=1, max_length=300)
     profile_id: str | None = Field(default=None, pattern=bharat.PROFILE_ID_PATTERN)
     profile_version: int | None = Field(default=None, ge=1, strict=True)
+    tuning: bharat.ProfileTuning | None = None
 
     @model_validator(mode="after")
     def select_voice(self):
         if self.profile_id:
             if self.voice or self.profile_version is None:
                 raise ValueError("Choose a saved profile and version, or select a stock voice.")
-        elif not self.voice or self.profile_version is not None:
+        elif not self.voice or self.profile_version is not None or self.tuning is not None:
             raise ValueError("Choose a saved profile and version, or select a stock voice.")
         return self
 
@@ -440,6 +441,61 @@ async def list_bharat_profiles(request: Request, response: Response):
     tid = _require_tid(request)
     response.headers["Cache-Control"] = "private, no-store"
     return await bharat.list_profiles(bharat.profile_api_key(tid))
+
+
+class BharatProfileCopy(BaseModel):
+    source_profile_id: str = Field(pattern=bharat.PROFILE_ID_PATTERN)
+    source_version: int = Field(ge=1, strict=True)
+    name: str = Field(min_length=1, max_length=100)
+    use_case: Literal["call_agent", "promotional", "narration", "general"] | None = None
+    tuning: bharat.ProfileTuning = Field(default_factory=bharat.ProfileTuning)
+
+
+class BharatProfileUpdate(BaseModel):
+    expected_version: int = Field(ge=1, strict=True)
+    tuning: bharat.ProfileTuning
+    use_case: Literal["call_agent", "promotional", "narration", "general"] | None = None
+
+
+def _bharat_admin_key(request: Request) -> str:
+    from app.auth import require_session
+
+    session = require_session(request)
+    if session["role"] != "admin":
+        raise HTTPException(403, "A SUMA workspace admin can save reusable Bharat voices.")
+    return bharat.profile_api_key(session["tenant_id"])
+
+
+@ops.post("/api/bharat-profiles", status_code=201, response_model=bharat.VoiceProfile)
+async def copy_bharat_profile(request: Request, body: BharatProfileCopy):
+    api_key = _bharat_admin_key(request)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter a name for this Bharat voice.")
+    catalog = await bharat.list_profiles(api_key)
+    if not any(p.id == body.source_profile_id and p.version == body.source_version and p.available for p in catalog):
+        raise HTTPException(409, "The source voice has changed. Refresh the voice list before saving.")
+    return await bharat.save_profile(api_key, profile_id=None, payload={
+        "source_profile_id": body.source_profile_id,
+        "name": name,
+        **body.model_dump(include={"use_case"}, exclude_none=True),
+        **body.tuning.overrides(),
+    })
+
+
+@ops.put("/api/bharat-profiles/{profile_id}", response_model=bharat.VoiceProfile)
+async def update_bharat_profile(
+    request: Request, body: BharatProfileUpdate, profile_id: str = Path(pattern=bharat.PROFILE_ID_PATTERN),
+):
+    api_key = _bharat_admin_key(request)
+    tuning = body.tuning.overrides()
+    if not tuning and body.use_case is None:
+        raise HTTPException(422, "Change a voice setting before saving a new version.")
+    return await bharat.save_profile(api_key, profile_id=profile_id, payload={
+        "expected_version": body.expected_version,
+        **body.model_dump(include={"use_case"}, exclude_none=True),
+        **tuning,
+    })
 
 
 @ops.get("/api/bharat-profiles/{profile_id}/sample")
@@ -474,8 +530,9 @@ async def generate_bharat_greeting(request: Request, body: BharatGreetingRequest
             raise HTTPException(
                 503, "Set VA_BHARAT_MODEL_VERSION or provide the exact model_version for a pinned preview."
             )
+    tuning = body.tuning.overrides() if body.tuning else {}
     key = bharat.cache_key(greeting, body.locale, body.profile_id or body.voice, version,
-                           profile_version=body.profile_version)
+                           profile_version=body.profile_version, tuning=tuning)
     with SessionLocal() as db:
         clip = db.query(BharatGreeting).filter_by(tenant_id=tid, cache_key=key).first()
         if clip:
@@ -484,7 +541,7 @@ async def generate_bharat_greeting(request: Request, body: BharatGreetingRequest
         profile = profile or await bharat.get_profile(body.profile_id, body.profile_version, api_key)
         if profile.locale != body.locale or profile.model_version != version:
             raise HTTPException(409, "This Bharat profile's locale or model changed. Refresh the voice list.")
-        pcm = await bharat.synthesize_profile(greeting, profile, api_key)
+        pcm = await bharat.synthesize_profile(greeting, profile, api_key, tuning)
     else:
         pcm = await bharat.synthesize_greeting(greeting, body.voice, body.locale, version)
     with SessionLocal() as db:
@@ -498,6 +555,7 @@ async def generate_bharat_greeting(request: Request, body: BharatGreetingRequest
             profile_id=profile.id if profile else None,
             profile_version=profile.version if profile else None,
             profile_name=profile.display_name if profile else None,
+            profile_tuning=tuning or None,
             cache_key=key,
             approved=False,
         )

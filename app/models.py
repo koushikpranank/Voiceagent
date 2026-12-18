@@ -235,6 +235,7 @@ class BharatGreeting(Base):
     profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     profile_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     profile_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    profile_tuning: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cache_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     __table_args__ = (UniqueConstraint("tenant_id", "cache_key", name="uq_bharat_greeting_cache"),)
@@ -243,7 +244,10 @@ class BharatGreeting(Base):
     def profile_reference(self) -> dict | None:
         if self.profile_id is None:
             return None
-        return {"id": self.profile_id, "name": self.profile_name, "version": self.profile_version}
+        reference = {"id": self.profile_id, "name": self.profile_name, "version": self.profile_version}
+        if self.profile_tuning:
+            reference["tuning"] = self.profile_tuning
+        return reference
 
 
 class Appointment(Base):

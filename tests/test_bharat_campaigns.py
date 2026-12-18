@@ -300,14 +300,16 @@ def test_bharat_handoff_on_the_same_phone_stream(
     connections = []
     live_sockets = []
     playback_finished = False
+    voice_tuning = {"prosody": {"pace": 1.12}, "pacing": {"pause_ms": 170}, "style": {"tone": "sweet_call"}}
 
     async def get_profile(profile_id, version, api_key):
         assert (profile_id, version, api_key) == ("saved-voice", 2, "scoped-test-key")
         return SimpleNamespace(id=profile_id, version=version, display_name="Saved Voice", locale="te-IN",
                                model_version="test-v1", source_voice="bhavana")
 
-    async def synthesize(text, profile, api_key):
+    async def synthesize(text, profile, api_key, tuning):
         assert (text, profile.version, api_key) == (GREETING, 2, "scoped-test-key")
+        assert tuning == voice_tuning
         return pcm
 
     @asynccontextmanager
@@ -363,6 +365,7 @@ def test_bharat_handoff_on_the_same_phone_stream(
                 "profile_id": "saved-voice",
                 "profile_version": 2,
                 "model_version": "test-v1",
+                "tuning": voice_tuning,
             },
         )
         .raise_for_status()
@@ -375,7 +378,9 @@ def test_bharat_handoff_on_the_same_phone_stream(
         .json()
     )
     assert saved["config"]["mode"] == "bharat_handoff"
-    assert saved["config"]["bharat_profile"] == {"id": "saved-voice", "name": "Saved Voice", "version": 2}
+    assert saved["config"]["bharat_profile"] == {
+        "id": "saved-voice", "name": "Saved Voice", "version": 2, "tuning": voice_tuning,
+    }
     call_id, stream = dial_campaign(client, saved["id"])
     assert not connections
 

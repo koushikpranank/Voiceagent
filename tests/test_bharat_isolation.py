@@ -176,7 +176,9 @@ def test_saved_profiles_use_tenant_credentials_and_pin_the_preview(client, monke
     original = httpx.AsyncClient
     rendered_versions = []
     rendered_texts = []
+    rendered_tuning = []
     response_version = 2
+    requested_version = 2
 
     def profile(version):
         return {"id": "saved-telugu", "display_name": "Saved Telugu", "version": version,
@@ -188,7 +190,17 @@ def test_saved_profiles_use_tenant_credentials_and_pin_the_preview(client, monke
     def reply(request):
         assert request.headers["Authorization"] == "Bearer tenant-one"
         if request.url.path == "/v1/profiles":
+            if request.method == "POST":
+                assert json.loads(request.content) == {
+                    "source_profile_id": "saved-telugu", "name": "Warm Telugu",
+                    "prosody": {"pace": 1.2}, "use_case": "narration",
+                }
+                return httpx.Response(201, json={**profile(1), "id": "custom-warm", "display_name": "Warm Telugu"})
             return httpx.Response(200, json=[profile(2)])
+        if request.url.path == "/v1/profiles/custom-warm":
+            assert request.method == "PUT"
+            assert json.loads(request.content) == {"expected_version": 1, "style": {"warmth": 2}}
+            return httpx.Response(200, json={**profile(2), "id": "custom-warm", "display_name": "Warm Telugu"})
         if request.url.path == "/v1/profiles/saved-telugu":
             return httpx.Response(200, json=profile(int(request.url.params["version"])))
         if request.url.path == "/v1/profiles/saved-telugu/sample":
@@ -197,10 +209,12 @@ def test_saved_profiles_use_tenant_credentials_and_pin_the_preview(client, monke
         assert request.method == "POST" and request.url.path == "/v1/tts/standard"
         payload = json.loads(request.content)
         rendered_texts.append(payload.pop("text"))
+        overrides = payload.pop("overrides")
         assert payload == {
-            "profile_id": "saved-telugu", "language_code": "te-IN",
-            "overrides": {"audio": {"sample_rate": 8000, "output_format": "wav"}},
+            "profile_id": "saved-telugu", "language_code": "te-IN", "profile_version": requested_version,
         }
+        assert overrides.pop("audio") == {"sample_rate": 8000, "output_format": "wav"}
+        rendered_tuning.append(overrides)
         rendered_versions.append(response_version)
         return httpx.Response(200, content=wav_bytes(PCM), headers={
             "X-Profile-ID": "saved-telugu", "X-Profile-Version": str(response_version),
@@ -227,10 +241,30 @@ def test_saved_profiles_use_tenant_credentials_and_pin_the_preview(client, monke
     response_version = 3
     drift = client.post(endpoint, json={**body, "text": TEXT + " Hello"})
     assert drift.status_code == 409
+    requested_version = 3
     updated = client.post(endpoint, json={**body, "profile_version": 3}).raise_for_status().json()
     assert updated["id"] != clip["id"] and updated["profile"]["version"] == 3
     assert rendered_versions == [2, 3, 3]
     assert rendered_texts == [TEXT, TEXT + " Hello", TEXT]
+    tuning = {"prosody": {"pace": 1.2, "volume": 2}, "pacing": {"pause_ms": 180},
+              "style": {"warmth": 2}, "pronunciation_rules": [], "vocabulary_overrides": {"Suma": "Sooma"}}
+    tuned_body = {**body, "profile_version": 3, "tuning": tuning}
+    tuned = client.post(endpoint, json=tuned_body).raise_for_status().json()
+    assert tuned["id"] != updated["id"] and tuned["profile"]["tuning"] == tuning
+    assert rendered_tuning == [{}, {}, {}, tuning]
+    assert client.post(endpoint, json=tuned_body).json()["cache_hit"]
+    assert client.post(endpoint, json={**tuned_body, "tuning": {"prosody": {"pace": 4}}}).status_code == 422
+    assert client.post(endpoint, json={**tuned_body, "tuning": {"audio": {"sample_rate": 24000}}}).status_code == 422
+
+    saved = client.post("/dashboard/api/bharat-profiles", json={
+        "source_profile_id": "saved-telugu", "source_version": 2,
+        "name": "Warm Telugu", "tuning": {"prosody": {"pace": 1.2}}, "use_case": "narration",
+    }).raise_for_status().json()
+    assert saved["id"] == "custom-warm" and saved["version"] == 1
+    revision = client.put("/dashboard/api/bharat-profiles/custom-warm", json={
+        "expected_version": 1, "tuning": {"style": {"warmth": 2}},
+    }).raise_for_status().json()
+    assert revision["version"] == 2
 
     client.post("/dashboard/api/tenants", json={
         "name": "Unlinked", "email": "other@example.test", "password": "test-only",

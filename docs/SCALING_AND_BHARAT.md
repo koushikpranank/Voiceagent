@@ -43,6 +43,8 @@ Use shared PostgreSQL for multiple hosts/Render workers. Local SQLite uses file-
 
 SUMA lists versioned profiles through `GET /dashboard/api/bharat-profiles`. Link each workspace to its own Bharat tenant with `VA_BHARAT_PROFILE_API_KEYS`, a JSON map of SUMA tenant IDs to private Bharat operator keys. The shared legacy key cannot list, play, or render saved profiles. Use the campaign wizard to choose a profile, hear its versioned sample, then generate and approve the greeting. Requests with `profile_id` and `profile_version` preserve saved delivery, pronunciation, and vocabulary controls, with only the audio format set to phone-ready WAV. SUMA rejects model or profile drift and caches by profile version. Approved audio continues to play even if Bharat is offline or the profile changes.
 
+The Bharat partner API at commit `374cf4a` accepts `profile_version` on synthesis requests. The wizard sends the selected version and optional campaign-level tuning. The asset stores the validated tuning separately from the reusable profile, and the cache key includes those overrides. Assigning the clip to a campaign freezes both its rendered 8 kHz PCM and its profile reference. On the wizard's tuning panel, admins can save a new reusable profile or create a new revision of a custom profile. A scoped Bharat `tts` key can list and preview voices and generate greetings. A Bharat operator or admin key is required for shared profile writes. Phone audio stays 8 kHz mono regardless of the sample format of the shared profile.
+
 Set a separate Bharat URL and the workspace key map for saved profiles. The legacy stock-voice and secondary QA routes use their own operator key. Legacy stock greetings also require the exact pinned `X-Model-Version`.
 
 ```text
